@@ -19,6 +19,10 @@
     {
       "id": "pollination",
       "description": "src/ArtificialLife.Modules.Garden/package.json"
+    },
+    {
+      "id": "soil",
+      "description": "src/ArtificialLife.Modules.Garden/package.json"
     }
   ]
 }

@@ -1,12 +1,12 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests"],
   "packages": [
     {
       "manifest": {
-        "id": "flora", "version": "1.1.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "flora", "version": "1.2.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
-        "provides": ["flora"], "requires": ["nutrition", "vision.appearance"],
+        "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
         "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
@@ -49,6 +49,18 @@
       },
       "files": {"assets/moth-sprite.png": "../../assets/garden/moth-sprite.png"},
       "visualPack": {"source": "../../assets/garden", "file": "garden.pck"}
+    },
+    {
+      "manifest": {
+        "id": "soil", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "entryType": "ArtificialLife.Modules.Garden.RuntimeSoil",
+        "provides": ["soil"], "requires": ["flora.soil-exchange"], "schemas": {"soil.root": 1}, "settings": {},
+        "visuals": [
+          {"key": "root-uptake", "component": "soil.root", "layer": 54, "color": "9fce87",
+            "browser": {"primitive": "glow", "size": 7.2, "only": true},
+            "bindings": [{"property": "alpha", "component": "soil.root", "field": "uptakePerSecond", "scale": 225}]}
+        ]
+      }
     }
   ]
 }

@@ -48,8 +48,10 @@ public sealed class RuntimeFlora : IRuntimeModule
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
+        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth, int SoilCell, double Demand)>(plants.Length);
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
+        var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
@@ -63,17 +65,33 @@ public sealed class RuntimeFlora : IRuntimeModule
             int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < 7);
             double suitability = Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
-            double biomass = Math.Min(1, data.Read<double>("biomass") + netGrowth * dt);
+            double initialMass = data.Read<double>("biomass");
+            int cell = soil?.CellAt(plant.Position) ?? 0;
+            double demand = soil is null ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
+            soil?.Claim(cell, demand);
+            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand));
+        }
+
+        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand) in growth)
+        {
+            double uptake = soil?.Uptake(cell, demand) ?? 0;
+            double biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
+            // At exhaustion only the available tissue was spent. Deletion adds no second deposit.
+            soil?.Deposit(cell, Math.Min(maintenancePerSecond * dt, initialMass + growthPerSecond * suitability * dt + uptake));
             if (biomass <= 0)
             {
                 world.Entities.Remove(plant);
                 state.Write("exhaustionDeaths", state.Read<long>("exhaustionDeaths") + 1);
                 continue;
             }
+            var data = plant.Require(Plant);
             data.Write("suitability", suitability);
-            data.Write("netGrowthPerSecond", netGrowth);
+            data.Write("netGrowthPerSecond", netGrowth + uptake / dt);
+            if (plant.Components.TryGetValue(RuntimeSoil.Root, out var root))
+                root.Write("uptakePerSecond", uptake / dt);
             survivors.Add((plant, biomass));
         }
+        soil?.Commit();
 
         // All exhausted plants free their space and capacity before any seed is attempted.
         int count = survivors.Count;
