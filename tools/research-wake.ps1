@@ -6,8 +6,9 @@ Runs through Windows Task Scheduler under the signed-in user's existing Codex
 login. Preview checks dispatch eligibility without calling Codex. Status shows
 the Windows trigger and wake log. Disable cancels future attempts.
 Logs and the at-most-once dispatch receipt are in artifacts/research/world-wake.
-An accepted dispatch consumes the wake even when Codex fails, since it may
-already have started research. Scheduler repetitions only retry preflight.
+A dispatch consumes the wake unless Codex conclusively rejected the requested
+model before work. That rejection permits one alternate model. Scheduler
+repetitions only retry preflight.
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +16,8 @@ param(
     [string]$Action = 'Status',
     [Guid]$ThreadId,
     [DateTimeOffset]$At,
-    [ValidateRange(5, 60)][int]$WorkMinutes = 30
+    [ValidateRange(5, 60)][int]$WorkMinutes = 30,
+    [switch]$ReplaceFailedWake
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,7 +138,26 @@ function Get-CodexQuotaBlock($Schedule) {
     }
 }
 
-function Invoke-Codex($Schedule, [string]$Route, [string]$OutputPath) {
+function Test-ModelRejectedBeforeWork([string]$OutputPath) {
+    if (!(Test-Path -LiteralPath ($OutputPath + '.jsonl') -PathType Leaf)) { return $false }
+    try {
+        $events = @(Get-Content -LiteralPath ($OutputPath + '.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+        if (!$events.Count -or $events[-1].type -ne 'turn.failed') { return $false }
+        if (@($events | Where-Object type -eq 'turn.started').Count -ne 1) { return $false }
+        foreach ($event in $events) {
+            if ($event.type -eq 'item.completed' -and $event.item.type -eq 'error') { continue }
+            if ($event.type -notin 'thread.started','turn.started','error','turn.failed') { return $false }
+        }
+        $failure = $events[-1].error.message | ConvertFrom-Json
+        return $failure.type -eq 'error' -and $failure.status -eq 400 -and
+            $failure.error.code -eq 'model_not_found' -and
+            $failure.error.subreason -eq 'model_not_in_accessible_catalog'
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-Codex($Schedule, [string]$Route, [string]$Model, [string]$OutputPath) {
     $deadline = [DateTimeOffset]::UtcNow.AddMinutes([int]$Schedule.workMinutes)
     $stopAt = $deadline.AddMinutes(5)
     $concurrency = if ($Route -eq 'fresh') {
@@ -162,7 +183,7 @@ Continue one bounded World Only slice using the existing runtime/workflow and th
         $process.StartInfo.EnvironmentVariables['CODEX_HOME'] = $Schedule.codexHome
         $subcommand = if ($Route -eq 'resume') { ' resume' } else { '' }
         $idArg = if ($Route -eq 'resume') { ' ' + ([Guid]$Schedule.threadId).ToString() } else { '' }
-        $process.StartInfo.Arguments = 'exec' + $subcommand + ' --json -c sandbox_mode=\"workspace-write\" -m ' + $Schedule.model + $idArg + ' -'
+        $process.StartInfo.Arguments = 'exec' + $subcommand + ' --json -c sandbox_mode=\"workspace-write\" -m ' + $Model + $idArg + ' -'
         $stdoutFile = [IO.File]::Create($OutputPath + '.jsonl')
         try {
             $stderrFile = [IO.File]::Create($OutputPath + '.stderr.log')
@@ -186,36 +207,55 @@ Continue one bounded World Only slice using the existing runtime/workflow and th
 
 if ($Action -eq 'Register') {
     if ($ThreadId -eq [Guid]::Empty -or $At -le [DateTimeOffset]::Now) { throw 'Provide -ThreadId and a future -At.' }
-    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw "Task already exists. Inspect $taskName before registering again." }
+    $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($existing -and (!$ReplaceFailedWake -or $existing.State -eq 'Running')) {
+        throw "Task already exists or is running. Inspect $taskName before registering again."
+    }
     $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $rollouts = @(Get-ChildItem -LiteralPath (Join-Path $codexHome 'sessions') -Filter "*-$ThreadId.jsonl" -File -Recurse)
     if ($rollouts.Count -ne 1) { throw 'Unable to uniquely locate the original Codex chat.' }
-    $codex = (Get-Command codex.exe -CommandType Application | Select-Object -First 1).Source
-    $cache = Get-Content -LiteralPath (Join-Path $codexHome 'models_cache.json') -Raw -ErrorAction SilentlyContinue
-    $models = if ($cache) { ($cache | ConvertFrom-Json).models }
-    $model = if ($models.slug -contains 'gpt-6.2-astra') { 'gpt-6.2-astra' }
-        elseif ($models.slug -contains 'gpt-6-astra') { 'gpt-6-astra' }
-        else { 'gpt-6.2-sol' }
+    $codex = $env:CODEX_APP_RUNTIME_CLI_PATH
+    if (!$codex -or !(Test-Path -LiteralPath $codex -PathType Leaf)) {
+        throw 'Register from Codex Desktop to use its bundled, model-compatible CLI.'
+    }
     $schedule = @{
         threadId = $ThreadId.ToString()
         rollout = $rollouts[0].FullName
         codex = $codex
         codexHome = $codexHome
-        model = $model
+        model = 'gpt-6.2-astra'
+        fallbackModel = 'gpt-5.6-sol'
         workMinutes = $WorkMinutes
         at = $At.ToUniversalTime().ToString('o')
         until = $At.AddMinutes(55).ToUniversalTime().ToString('o')
     }
     [IO.Directory]::CreateDirectory($stateDir) | Out-Null
-    if (Test-Path -LiteralPath $receipt) { throw 'A dispatch receipt already exists. Its prior outputs require review before replacing this schedule.' }
-    $schedule | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
-    $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    $taskAction = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Action Run' -f $PSCommandPath) -WorkingDirectory $repo
-    $trigger = New-ScheduledTaskTrigger -Once -At $At.LocalDateTime -RepetitionInterval (New-TimeSpan -Minutes 10) -RepetitionDuration (New-TimeSpan -Minutes 51)
-    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes ($WorkMinutes + 10)) -WakeToRun -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Description 'One bounded Codex continuation of Live World Only research.' | Out-Null
-    Log "Registered $taskName for $($At.ToString('o')) with model $model."
+    $registrationLease = [IO.File]::Open((Join-Path $stateDir 'dispatch.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        if (Test-Path -LiteralPath $receipt) {
+            $prior = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+            if (!$ReplaceFailedWake -or !(Test-ModelRejectedBeforeWork $prior.output) -or
+                ($prior.fallbackOutput -and !(Test-ModelRejectedBeforeWork $prior.fallbackOutput))) {
+                throw 'The previous receipt does not confirm a model rejection before all research work.'
+            }
+            $archiveSuffix = ([DateTimeOffset]$prior.claimedUtc).UtcDateTime.ToString('yyyyMMddTHHmmssfffZ')
+        } elseif ($existing) {
+            throw 'The previous task lacks a receipt confirming a model rejection.'
+        }
+        $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $taskAction = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -Action Run' -f $PSCommandPath) -WorkingDirectory $repo
+        $trigger = New-ScheduledTaskTrigger -Once -At $At.LocalDateTime -RepetitionInterval (New-TimeSpan -Minutes 10) -RepetitionDuration (New-TimeSpan -Minutes 51)
+        $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes ($WorkMinutes + 10)) -WakeToRun -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Description 'One bounded Codex continuation of Live World Only research.' -Force:([bool]$existing) | Out-Null
+        if ($archiveSuffix) {
+            [IO.File]::Copy($statePath, (Join-Path $stateDir "schedule-$archiveSuffix.json"))
+            [IO.File]::Move($receipt, (Join-Path $stateDir "dispatch-$archiveSuffix.json"))
+            Log "Archived prior wake $archiveSuffix after confirmed model rejection before work."
+        }
+        $schedule | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+        Log "Registered $taskName for $($At.ToString('o')) with $($schedule.model) and one conditional fallback to $($schedule.fallbackModel)."
+    } finally { $registrationLease.Dispose() }
     $Action = 'Status'
 }
 
@@ -266,10 +306,26 @@ try {
         return
     }
     $output = Join-Path $stateDir ('codex-' + $now.ToString('yyyyMMddTHHmmssZ'))
-    @{ claimedUtc = $now.ToString('o'); route = $route; output = $output } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+    $dispatch = @{ claimedUtc = $now.ToString('o'); route = $route; model = $schedule.model; output = $output }
+    $dispatch | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
     Log "Dispatching $route via $($schedule.model)."
-    $exitCode = Invoke-Codex $schedule $route $output
+    $exitCode = Invoke-Codex $schedule $route $schedule.model $output
     Log "Codex exited with code $exitCode."
+    if ($exitCode -ne 0 -and $schedule.fallbackModel -and (Test-ModelRejectedBeforeWork $output)) {
+        Log "$($schedule.model) was rejected by the model catalog before work."
+        $route = Get-ResearchRoute $schedule
+        if ($route.StartsWith('defer:')) { Log $route; exit $exitCode }
+        if ([DateTimeOffset]::UtcNow -gt [DateTimeOffset]$schedule.until -or (Test-Path -LiteralPath (Join-Path $stateDir 'DISABLED'))) {
+            Log 'Wake expired or was disabled before model fallback.'
+            exit $exitCode
+        }
+        $dispatch.fallbackOutput = $output + '-fallback'
+        $dispatch.fallbackModel = $schedule.fallbackModel
+        $dispatch | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+        Log "Dispatching $route once via verified fallback $($schedule.fallbackModel)."
+        $exitCode = Invoke-Codex $schedule $route $schedule.fallbackModel $dispatch.fallbackOutput
+        Log "Codex fallback exited with code $exitCode."
+    }
     if ($exitCode -ne 0) { exit $exitCode }
 } catch {
     Log ('Wake failed: ' + $_.Exception.Message)
