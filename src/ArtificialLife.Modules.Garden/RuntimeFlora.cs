@@ -7,14 +7,16 @@ public sealed class RuntimeFlora : IRuntimeModule
 {
     public const string Plant = "flora.plant";
     private int maximumPlants;
-    private double growthPerSecond, seedIntervalSeconds;
+    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds;
 
     public void Register(ModuleBuilder builder)
     {
         maximumPlants = builder.Settings.Integer("maximumPlants", 48);
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
+        maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
         if (maximumPlants < 1 || !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
+            !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
             !double.IsFinite(seedIntervalSeconds) || seedIntervalSeconds <= 0)
             throw new InvalidDataException("Invalid flora settings.");
         builder.Components.Add(new(Plant, 1, (_, e) => e.Components.ContainsKey("food.apple"), (_, _, data) =>
@@ -25,10 +27,17 @@ public sealed class RuntimeFlora : IRuntimeModule
         builder.Systems.Add(new("flora.grow", Update, ["food.spawn"]));
         builder.Metrics.Add(frame =>
         {
-            var plants = frame.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
+            var plants = frame.Entities.Where(e => e.Components.ContainsKey(Plant)).Select(e => e.Components[Plant]).ToArray();
+            // A newborn has no rate until it participates in growth. Biomass reflects all systems in the frame.
+            var declining = plants.Where(data => data.Read<double>("netGrowthPerSecond") < 0).ToArray();
             return new[] { KeyValuePair.Create("plants", (double)plants.Length),
-                KeyValuePair.Create("biomass", plants.Sum(e => e.Components[Plant].Read<double>("biomass"))),
-                KeyValuePair.Create("seedlings", (double)frame.ModuleState["flora"].Read<long>("seedlings")) };
+                KeyValuePair.Create("biomass", plants.Sum(data => data.Read<double>("biomass"))),
+                KeyValuePair.Create("seedlings", (double)frame.ModuleState["flora"].Read<long>("seedlings")),
+                KeyValuePair.Create("exhaustionDeaths", (double)frame.ModuleState["flora"].Read<long>("exhaustionDeaths")),
+                KeyValuePair.Create("decliningPlants", (double)declining.Length),
+                KeyValuePair.Create("decliningBiomass", declining.Sum(data => data.Read<double>("biomass"))),
+                // Lifetime spawns by food.spawn, including those before Flora; this never counts Flora seedlings.
+                KeyValuePair.Create("foodSpawned", frame.ModuleState.TryGetValue("food", out var food) ? (double)food.Read<long>("spawned") : 0) };
         });
     }
 
@@ -37,11 +46,15 @@ public sealed class RuntimeFlora : IRuntimeModule
     private void Update(RuntimeWorld world)
     {
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
-        int count = plants.Length;
+        var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
+        var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
+        double dt = world.Options.TimeStep;
+        var state = world.State("flora");
+        // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
             var data = plant.Require(Plant);
-            double heat = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).Sum(e =>
+            double heat = emitters.Sum(e =>
             {
                 var emitter = e.Require("temperature.emitter");
                 double distance = plant.Position.DistanceTo(e.Position), radius = emitter.Read<double>("radius");
@@ -49,9 +62,26 @@ public sealed class RuntimeFlora : IRuntimeModule
             });
             int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < 7);
             double suitability = Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3);
-            double biomass = Math.Min(1, data.Read<double>("biomass") + growthPerSecond * suitability * world.Options.TimeStep);
-            double remaining = data.Read<double>("seedInSeconds") - world.Options.TimeStep;
+            double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
+            double biomass = Math.Min(1, data.Read<double>("biomass") + netGrowth * dt);
+            if (biomass <= 0)
+            {
+                world.Entities.Remove(plant);
+                state.Write("exhaustionDeaths", state.Read<long>("exhaustionDeaths") + 1);
+                continue;
+            }
             data.Write("suitability", suitability);
+            data.Write("netGrowthPerSecond", netGrowth);
+            survivors.Add((plant, biomass));
+        }
+
+        // All exhausted plants free their space and capacity before any seed is attempted.
+        int count = survivors.Count;
+        foreach (var (plant, grownBiomass) in survivors)
+        {
+            var data = plant.Require(Plant);
+            double biomass = grownBiomass;
+            double remaining = data.Read<double>("seedInSeconds") - dt;
             if (biomass >= 0.85 && remaining <= 0 && count < maximumPlants)
             {
                 double angle = world.Random("flora") * Math.Tau;
@@ -66,7 +96,7 @@ public sealed class RuntimeFlora : IRuntimeModule
                     seed.Require("vision.appearance").Write("type", "vision.appearance.diamond.v1");
                     seed.Require("vision.appearance").Write("diameter", 2.0);
                     count++;
-                    var state = world.State("flora"); state.Write("seedlings", state.Read<long>("seedlings") + 1);
+                    state.Write("seedlings", state.Read<long>("seedlings") + 1);
                     biomass -= 0.18;
                 }
                 remaining = seedIntervalSeconds;

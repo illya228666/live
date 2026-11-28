@@ -11,12 +11,12 @@ public sealed class GardenTests
     {
         using var packages = new GardenPackages();
         var options = packages.Options with {
-            Settings = new() { ["flora"] = System.Text.Json.JsonSerializer.SerializeToElement(new { maximumPlants = 20 }) } };
+            Settings = new() { ["flora"] = System.Text.Json.JsonSerializer.SerializeToElement(new { maximumPlants = 20, maintenancePerSecond = 0 }) } };
         using var original = new RuntimeSession(options);
         for (int i = 0; i < 1601; i++) original.AdvanceWorld();
         var before = original.Snapshot();
         Assert.Equal(8, before.Entities.Count(e => e.Components.ContainsKey("food.apple")));
-        var activated = original.Activate(new("flora", [new("flora", "1.0.0")]));
+        var activated = original.Activate(new("flora", [new("flora", "1.1.0")]));
         Assert.True(activated.Accepted, activated.Message);
         var installed = original.Snapshot();
         Assert.Equal(before.Age, installed.Age);
@@ -33,7 +33,108 @@ public sealed class GardenTests
         var plants = original.Snapshot().Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
         Assert.True(plants.Max(e => e.Components["flora.plant"].Read<double>("suitability")) > plants.Min(e => e.Components["flora.plant"].Read<double>("suitability")) + 0.1);
         Assert.All(plants, e => Assert.InRange(e.Components["flora.plant"].Read<double>("biomass"), 0.2, 1));
+        Assert.All(plants, e => Assert.Equal(0.018 * e.Components["flora.plant"].Read<double>("suitability"), e.Components["flora.plant"].Read<double>("netGrowthPerSecond")));
+        Assert.Equal(0, original.CaptureMetrics()["flora:exhaustionDeaths"]);
         AssertExactContinuation(original);
+    }
+
+    [Theory]
+    [InlineData(0.125)]
+    [InlineData(1.0)]
+    public void FloraAppliesLocalMaintenanceAfterHotUpgrade(double timeStep)
+    {
+        using var packages = new GardenPackages(floraSettings: new { maximumPlants = 3 });
+        using var world = new RuntimeSession(packages.Options with { World = packages.Options.World with { TimeStep = timeStep } });
+        var installed = world.Activate(new("legacy-flora", [new("flora", "1.0.0")]));
+        Assert.True(installed.Accepted, installed.Message);
+        var before = world.Snapshot();
+        var plants = before.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
+        var exhausted = plants.Single(e => e.Components["flora.plant"].Read<double>("biomass") == 0.0002);
+        var hot = plants.Single(e => e.Position == new Position(55, 50));
+        var cool = plants.Single(e => e.Position == new Position(25, 25));
+        var upgraded = world.Activate(new("maintained-flora", [new("flora", "1.1.0")]));
+        Assert.True(upgraded.Accepted, upgraded.Message);
+        var afterActivation = world.Snapshot();
+        Assert.Equal(before.Age, afterActivation.Age);
+        Assert.Equal(before.Time, afterActivation.Time);
+        Assert.Equal(before.Entities.Select(e => System.Text.Json.JsonSerializer.Serialize(e)),
+            afterActivation.Entities.Select(e => System.Text.Json.JsonSerializer.Serialize(e)));
+        Assert.Equal(7, world.CaptureMetrics()["flora:seedlings"]);
+
+        world.AdvanceWorld();
+        var afterGrowth = world.Snapshot();
+        Assert.Equal(3, afterGrowth.Entities.Count(e => e.Components.ContainsKey("flora.plant")));
+        Assert.DoesNotContain(afterGrowth.Entities, e => e.Id == exhausted.Id);
+        Assert.Contains(afterGrowth.Entities, e => e.Id != exhausted.Id && e.Position == exhausted.Position && e.Components.ContainsKey("flora.plant"));
+        foreach (var (prior, seedCost) in new[] { (hot, 0.0), (cool, 0.18) })
+        {
+            var current = afterGrowth.Entities.Single(e => e.Id == prior.Id).Components["flora.plant"];
+            double heat = before.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).Sum(e =>
+            {
+                var emitter = e.Components["temperature.emitter"];
+                double radius = emitter.Read<double>("radius");
+                double distance = e.Position.DistanceTo(prior.Position);
+                return emitter.Read<double>("strength") * Math.Exp(-distance * distance / (2 * radius * radius));
+            });
+            int neighbors = plants.Count(e => e.Id != prior.Id && e.Position.DistanceTo(prior.Position) < 7);
+            Assert.Equal(Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3), current.Read<double>("suitability"), 12);
+            double net = current.Read<double>("netGrowthPerSecond");
+            Assert.Equal(0.018 * current.Read<double>("suitability") - 0.006, net, 12);
+            Assert.Equal(Math.Min(1, prior.Components["flora.plant"].Read<double>("biomass") + net * timeStep) - seedCost,
+                current.Read<double>("biomass"), 12);
+            Assert.Equal(prior == hot, net < 0);
+        }
+        var metrics = world.CaptureMetrics();
+        Assert.Equal(1, metrics["flora:exhaustionDeaths"]);
+        Assert.Equal(8, metrics["flora:seedlings"]);
+        Assert.Equal(1, metrics["flora:decliningPlants"]);
+        Assert.Equal(afterGrowth.Entities.Single(e => e.Id == hot.Id).Components["flora.plant"].Read<double>("biomass"),
+            metrics["flora:decliningBiomass"]);
+        Assert.Equal(afterGrowth.ModuleState["food"].Read<long>("spawned"), metrics["flora:foodSpawned"]);
+        AssertExactContinuation(world);
+    }
+
+    [Fact]
+    public void FloraUpgradeCanCarryForwardOverridesFromAnArchivedCheckpoint()
+    {
+        var legacySettings = new { maximumPlants = 3, growthPerSecond = 0.031, seedIntervalSeconds = 89 };
+        using var packages = new GardenPackages(floraSettings: new
+        {
+            legacySettings.maximumPlants, legacySettings.growthPerSecond, legacySettings.seedIntervalSeconds, maintenancePerSecond = 0
+        });
+        var options = packages.Options with {
+            Settings = new() { ["flora"] = System.Text.Json.JsonSerializer.SerializeToElement(legacySettings) } };
+        using var legacy = new RuntimeSession(options);
+        var installed = legacy.Activate(new("legacy-flora", [new("flora", "1.0.0")]));
+        Assert.True(installed.Accepted, installed.Message);
+
+        string checkpoint = Path.Combine(Path.GetTempPath(), "live-garden-legacy-flora-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string generation = WorldCheckpoint.Save(checkpoint, legacy);
+            new RuntimePackageImporter(Path.Combine(generation, "packages")).Import([Path.Combine(packages.Options.PackageRoot, "flora", "1.1.0")]);
+            using var restored = WorldCheckpoint.Open(checkpoint);
+            Assert.True(System.Text.Json.JsonElement.DeepEquals(options.Settings["flora"], restored.Packages.Single(p => p.Id == "flora").Settings));
+            var upgraded = restored.Activate(new("maintained-flora", [new("flora", "1.1.0")]));
+            Assert.True(upgraded.Accepted, upgraded.Message);
+            var settings = new RuntimeSettings(restored.Packages.Single(p => p.Id == "flora").Settings);
+            Assert.Equal(3, settings.Integer("maximumPlants", -1));
+            Assert.Equal(0.031, settings.Number("growthPerSecond", -1));
+            Assert.Equal(89, settings.Number("seedIntervalSeconds", -1));
+            Assert.Equal(0, settings.Number("maintenancePerSecond", -1));
+            restored.AdvanceWorld();
+            var frame = restored.Snapshot();
+            Assert.Equal(3, frame.Entities.Count(e => e.Components.ContainsKey("flora.plant")));
+            Assert.Equal(7, restored.CaptureMetrics()["flora:seedlings"]);
+            Assert.Equal(0, restored.CaptureMetrics()["flora:exhaustionDeaths"]);
+            Assert.All(frame.Entities.Where(e => e.Components.ContainsKey("flora.plant")), e =>
+            {
+                var data = e.Components["flora.plant"];
+                Assert.Equal(0.031 * data.Read<double>("suitability"), data.Read<double>("netGrowthPerSecond"));
+            });
+            AssertExactContinuation(restored);
+        }
+        finally { Directory.Delete(checkpoint, true); }
     }
 
     private static void AssertExactContinuation(RuntimeSession original)
@@ -57,8 +158,10 @@ public sealed class GardenTests
     public void GrazingUsesExistingWildlifeAndPlantsRecoverAfterBites()
     {
         using var packages = new GardenPackages();
-        using var world = new RuntimeSession(packages.Options);
-        Assert.True(world.Activate(new("flora", [new("flora", "1.0.0")])).Accepted);
+        var options = packages.Options with {
+            Settings = new() { ["flora"] = System.Text.Json.JsonSerializer.SerializeToElement(new { maintenancePerSecond = 0 }) } };
+        using var world = new RuntimeSession(options);
+        Assert.True(world.Activate(new("flora", [new("flora", "1.1.0")])).Accepted);
         for (int i = 0; i < 3000; i++) world.AdvanceWorld();
         var before = world.Snapshot();
         var outcome = world.Activate(new("graze", [new("grazing", "1.0.0")]));
@@ -88,8 +191,10 @@ public sealed class GardenTests
     public void PollinatorsConnectColoniesPreservePopulationAndRestoreFlightState()
     {
         using var packages = new GardenPackages();
-        using var world = new RuntimeSession(packages.Options);
-        Assert.True(world.Activate(new("flora", [new("flora", "1.0.0")])).Accepted);
+        var options = packages.Options with {
+            Settings = new() { ["flora"] = System.Text.Json.JsonSerializer.SerializeToElement(new { maintenancePerSecond = 0 }) } };
+        using var world = new RuntimeSession(options);
+        Assert.True(world.Activate(new("flora", [new("flora", "1.1.0")])).Accepted);
         for (int i = 0; i < 4000; i++) world.AdvanceWorld();
         Assert.True(world.Activate(new("graze", [new("grazing", "1.0.0")])).Accepted);
         for (int i = 0; i < 1000; i++) world.AdvanceWorld();
@@ -125,7 +230,7 @@ public sealed class GardenTests
     {
         using var packages = new GardenPackages();
         using var world = new RuntimeSession(packages.Options);
-        var outcome = world.Activate(new("garden", [new("flora", "1.0.0"), new("grazing", "1.0.0"), new("pollination", "1.1.0")]));
+        var outcome = world.Activate(new("garden", [new("flora", "1.1.0"), new("grazing", "1.0.0"), new("pollination", "1.1.0")]));
         Assert.True(outcome.Accepted, outcome.Message);
         for (int i = 0; i < 100; i++) world.AdvanceWorld();
         Assert.Equal(0, world.Snapshot().ModuleState["pollination"].Read<long>("visits"));
@@ -187,7 +292,7 @@ public sealed class GardenTests
     {
         using var packages = new GardenPackages();
         using var world = new RuntimeSession(packages.Options);
-        var installed = world.Activate(new("legacy", [new("flora", "1.0.0"), new("grazing", "1.0.0"), new("pollination", "1.0.0")]));
+        var installed = world.Activate(new("legacy", [new("flora", "1.1.0"), new("grazing", "1.0.0"), new("pollination", "1.0.0")]));
         Assert.True(installed.Accepted, installed.Message);
         string checkpoint = Path.Combine(Path.GetTempPath(), "live-garden-legacy-" + Guid.NewGuid().ToString("N"));
         try
@@ -221,7 +326,7 @@ public sealed class GardenTests
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), "live-garden-packages-" + Guid.NewGuid().ToString("N"));
         public RuntimeOptions Options { get; }
-        public GardenPackages()
+        public GardenPackages(object? floraSettings = null)
         {
             var definitions = new[] {
                 (Id: "vision", Project: "Vision", Entry: "RuntimeVision", Schemas: new[] { "vision.appearance" }),
@@ -236,7 +341,7 @@ public sealed class GardenTests
             foreach (var definition in definitions)
             {
                 string assembly = "ArtificialLife.Modules." + definition.Project;
-                string version = definition.Id == "pollination" ? "1.1.0" : "1.0.0";
+                string version = definition.Id is "pollination" or "flora" ? "1.1.0" : "1.0.0";
                 string destination = Path.Combine(directory, definition.Id, version);
                 Directory.CreateDirectory(destination);
                 string binary = Path.Combine(RuntimeDefaults.RepositoryRoot(), "src", assembly, "bin", "Release", "net10.0", assembly + ".dll");
@@ -245,6 +350,7 @@ public sealed class GardenTests
                 {
                     SupportsWorldOnly = true, Schemas = definition.Schemas.ToDictionary(key => key, key => key == "pollination.moth" ? 2 : 1),
                     StateSchemaVersion = definition.Id == "pollination" ? 2 : 1,
+                    Settings = System.Text.Json.JsonSerializer.SerializeToElement(definition.Id == "flora" ? floraSettings ?? new { } : new { }),
                     Provides = new[] { "vision.appearance", "nutrition", "flora", "wildlife" }.Where(key => key.StartsWith(definition.Id == "vision" ? "vision" : definition.Id == "hunger" ? "nutrition" : definition.Id, StringComparison.Ordinal)).ToArray(),
                     LogicHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(binary)))
                 };
@@ -261,10 +367,50 @@ public sealed class GardenTests
                     SupportsWorldOnly = true, Schemas = new() { ["pollination.moth"] = 1, ["pollination.bloom"] = 1 },
                     LogicHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(legacyAssembly)))
                 });
+            string legacyFlora = Path.Combine(directory, "flora", "1.0.0");
+            Directory.CreateDirectory(legacyFlora);
+            File.Copy(legacyAssembly, Path.Combine(legacyFlora, legacyBinary));
+            WorldCheckpoint.Atomic(Path.Combine(legacyFlora, "module.json"),
+                new ModuleManifest("flora", "1.0.0", 1, legacyBinary, typeof(LegacyFloraFixture).FullName!)
+                {
+                    SupportsWorldOnly = true, Schemas = new() { ["flora.plant"] = 1 }, Provides = ["flora"],
+                    LogicHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(legacyAssembly)))
+                });
             Options = new() { Mode = RuntimeMode.WorldOnly, World = new() { TimeStep = 0.25 }, PackageRoot = directory,
                 Packages = definitions.Where(d => d.Id is not ("flora" or "grazing" or "pollination")).Select(d => new PackageReference(d.Id, "1.0.0")).ToArray() };
         }
         public void Dispose() => Directory.Delete(directory, true);
+    }
+}
+
+public sealed class LegacyFloraFixture : IRuntimeModule
+{
+    public void Register(ModuleBuilder builder)
+    {
+        builder.Components.Add(new("flora.plant", 1, (_, _) => false, (_, _, _) => { }));
+        builder.Metrics.Add(frame => [KeyValuePair.Create("seedlings", (double)frame.ModuleState["flora"].Read<long>("seedlings"))]);
+    }
+
+    public void Migrate(RuntimeWorld world, ModuleManifest? previous)
+    {
+        world.State("flora").Write("seedlings", 7L);
+        var cool = new Position(25, 25);
+        var preview = world.Copy();
+        double angle = preview.Random("flora") * Math.Tau;
+        double distance = 6 + preview.Random("flora") * 8;
+        var seedSite = new Position(cool.X + Math.Cos(angle) * distance, cool.Y + Math.Sin(angle) * distance);
+        foreach (var (position, biomass, seedInSeconds) in new[] { (cool, 1.0, 0.0), (new Position(55, 50), 0.5, 24.0), (seedSite, 0.0002, 24.0) })
+        {
+            var plant = world.CreateEntity(position);
+            plant.Components["food.apple"] = new();
+            plant.Components["flora.plant"] = new();
+            plant.Require("flora.plant").Write("biomass", biomass);
+            plant.Require("flora.plant").Write("seedInSeconds", seedInSeconds);
+        }
+        var source = world.Entities.Single(e => e.Position == seedSite);
+        source.Components["temperature.emitter"] = new();
+        source.Require("temperature.emitter").Write("radius", 2.5);
+        source.Require("temperature.emitter").Write("strength", 64.0);
     }
 }
 
