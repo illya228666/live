@@ -8,11 +8,13 @@ public sealed class RuntimePollination : IRuntimeModule
     private const string Moth = "pollination.moth", Bloom = "pollination.bloom";
     private const int InitialPopulation = 6;
     private const double FlightSpeed = 6, VisitRadius = 1.5, PickupMass = 0.04, PickupBiomass = 0.75;
-    private bool lifecycleEnabled;
+    private bool lifecycleEnabled, localNavigation;
 
     public void Register(ModuleBuilder builder)
     {
         lifecycleEnabled = builder.Settings.Boolean("mothLifecycle");
+        localNavigation = builder.Settings.Boolean("mothLocalNavigation");
+        if (localNavigation && !lifecycleEnabled) throw new InvalidDataException("Local moth navigation requires moth lifecycle.");
         builder.Components.Add(new(Moth, 2, (_, _) => false, (_, _, _) => { }));
         builder.Components.Add(new(Bloom, 1, (_, e) => e.Components.ContainsKey("flora.plant"), (_, _, data) => data.Write("glow", 0.0)));
         builder.Observations.Register("vision.appearance.moth.v1");
@@ -27,6 +29,7 @@ public sealed class RuntimePollination : IRuntimeModule
             KeyValuePair.Create("cargoDeposited", frame.ModuleState["pollination"].Read<double>("cargoDeposited")),
             KeyValuePair.Create("cargoOnBoard", frame.Entities.Sum(e => e.Components.TryGetValue(Moth, out var data) ? data.Read<double>("cargo") : 0)) });
         if (lifecycleEnabled) builder.Metrics.Add(MeasureLifecycle);
+        if (localNavigation) builder.Metrics.Add(MothNavigation.Measure);
     }
 
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
@@ -111,6 +114,7 @@ public sealed class RuntimePollination : IRuntimeModule
         var metabolism = lifecycleEnabled ? new MothMetabolism(world, state) : null;
         var plants = world.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
         bool hasMatureFlower = lifecycleEnabled && plants.Any(plant => plant.Require("flora.plant").Read<double>("biomass") >= PickupBiomass);
+        int searchingMoths = 0;
         foreach (var plant in plants)
             plant.Require(Bloom).Write("glow", plant.Require(Bloom).Read<double>("glow") * Math.Exp(-dt / 8));
         foreach (var moth in world.Entities.Where(e => e.Components.ContainsKey(Moth)).ToArray())
@@ -126,8 +130,19 @@ public sealed class RuntimePollination : IRuntimeModule
             double cargo = data.Read<double>("cargo");
             double rest = Math.Max(0, data.Read<double>("restInSeconds") - dt);
             data.Write("restInSeconds", rest);
-            if (rest > 0 || plants.Length == 0) continue;
-            var target = plants.FirstOrDefault(e => e.Id == data.Read<long>("target"));
+            if (rest > 0 || (!localNavigation && plants.Length == 0)) continue;
+            var target = localNavigation
+                ? MothNavigation.FindTarget(world, moth, data, plants, cargo, PickupBiomass)
+                : plants.FirstOrDefault(e => e.Id == data.Read<long>("target"));
+            if (localNavigation && target is null)
+            {
+                data.Write("target", 0L);
+                double searched = metabolism!.FundFlight(moth.Position, data, FlightSpeed * dt);
+                MothNavigation.Search(world, moth, data, searched);
+                MothNavigation.RecordFlight(state, searched, searching: true);
+                if (searched > 0) searchingMoths++;
+                continue;
+            }
             if (target is null)
             {
                 long last = data.Read<long>("lastFlower");
@@ -136,16 +151,22 @@ public sealed class RuntimePollination : IRuntimeModule
                     + e.Position.DistanceTo(moth.Position) * 0.001 + world.Random("pollination") * 0.04)!;
                 data.Write("target", target.Id);
             }
+            if (localNavigation) data.Write("target", target.Id);
             double distance = moth.Position.DistanceTo(target.Position);
             double heading = Math.Atan2(target.Position.Y - moth.Position.Y, target.Position.X - moth.Position.X);
             data.Write("heading", heading);
             double travel = Math.Min(distance, FlightSpeed * dt);
+            if (localNavigation)
+            {
+                travel = metabolism!.FundFlight(moth.Position, data, travel);
+                MothNavigation.RecordFlight(state, travel, searching: false);
+            }
             moth.Position = new(moth.Position.X + Math.Cos(heading) * travel, moth.Position.Y + Math.Sin(heading) * travel);
             if (distance - travel > VisitRadius) continue;
             var plantData = target.Require("flora.plant");
             double biomass = plantData.Read<double>("biomass");
             state.Write("visits", state.Read<long>("visits") + 1);
-            double added = biomass < 0.9 ? Math.Min(cargo, 1 - biomass) : 0;
+            double added = biomass < MothNavigation.DepositBelow ? Math.Min(cargo, 1 - biomass) : 0;
             if (added > 0)
             {
                 plantData.Write("biomass", biomass + added);
@@ -169,6 +190,7 @@ public sealed class RuntimePollination : IRuntimeModule
             if (metabolism?.ProvisionOffspring(data) == true)
                 MothMetabolism.SetMass(CreateMoth(world, moth.Position, heading, 2.5), MothMetabolism.OffspringReserve);
         }
+        if (localNavigation) state.Write("searchingMoths", searchingMoths);
         metabolism?.Commit();
     }
 }
