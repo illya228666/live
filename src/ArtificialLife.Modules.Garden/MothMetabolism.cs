@@ -7,6 +7,7 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state)
     internal const double BodyMass = 0.065, InitialReserve = 0.09, OffspringReserve = 0.035;
     private const double ReserveCapacity = 0.16, BirthThreshold = 0.145, UrgentReserve = 0.035;
     private const double BasalCostPerSecond = 0.001, NormalMeal = 0.014;
+    private const double FlightCostPerUnit = 0.0001;
     private readonly SoilExchange? soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState)
         ? new SoilExchange(soilState, world.Options) : null;
 
@@ -42,6 +43,18 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state)
     {
         // Keep some of the load for transport unless the reserve is critically low.
         Eat(moth, moth.Read<double>("reserve") < UrgentReserve ? double.MaxValue : NormalMeal);
+    }
+
+    internal double FundFlight(Position from, ComponentData moth, double requested)
+    {
+        double reserve = moth.Read<double>("reserve");
+        double distance = Math.Min(requested, reserve / FlightCostPerUnit);
+        double paid = Math.Min(reserve, distance * FlightCostPerUnit);
+        moth.Write("reserve", reserve - paid);
+        Account("metabolicWaste", paid);
+        Account("flightExpenditure", paid);
+        ReturnMatter(from, paid);
+        return distance;
     }
 
     internal bool ProvisionOffspring(ComponentData moth)

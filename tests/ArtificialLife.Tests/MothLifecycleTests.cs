@@ -6,7 +6,7 @@ using Xunit;
 
 namespace ArtificialLife.Tests;
 
-public sealed class MothLifecycleTests
+public sealed partial class MothLifecycleTests
 {
     [Fact]
     public void MothsCanReproduceFromFiniteFlowersThenStarveWithoutRespawn()
