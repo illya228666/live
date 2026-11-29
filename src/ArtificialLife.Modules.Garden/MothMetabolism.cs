@@ -1,0 +1,75 @@
+using ArtificialLife.Core;
+
+namespace ArtificialLife.Modules.Garden;
+
+internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state)
+{
+    internal const double BodyMass = 0.065, InitialReserve = 0.09, OffspringReserve = 0.035;
+    private const double ReserveCapacity = 0.16, BirthThreshold = 0.145, UrgentReserve = 0.035;
+    private const double BasalCostPerSecond = 0.001, NormalMeal = 0.014;
+    private readonly SoilExchange? soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState)
+        ? new SoilExchange(soilState, world.Options) : null;
+
+    internal static void SetMass(ComponentData moth, double reserve)
+    {
+        moth.Write("bodyMass", BodyMass);
+        moth.Write("reserve", reserve);
+    }
+
+    internal bool Maintain(RuntimeEntity moth, ComponentData data, double elapsed)
+    {
+        if (data.Read<double>("reserve") < UrgentReserve)
+            Eat(data, UrgentReserve - data.Read<double>("reserve"));
+        double reserve = data.Read<double>("reserve");
+        double bill = BasalCostPerSecond * elapsed;
+        double paid = Math.Min(reserve, bill);
+        data.Write("reserve", reserve - paid);
+        Account("metabolicWaste", paid);
+        ReturnMatter(moth.Position, paid);
+        if (reserve > bill) return true;
+
+        double cargo = data.Read<double>("cargo");
+        double remaining = data.Read<double>("bodyMass") + reserve - paid;
+        Account("cargoReleased", cargo);
+        Account("deadMothMass", remaining);
+        ReturnMatter(moth.Position, remaining + cargo);
+        state.Write("deaths", state.Read<long>("deaths") + 1);
+        world.Entities.Remove(moth);
+        return false;
+    }
+
+    internal void EatFromPickup(ComponentData moth)
+    {
+        // Keep some of the load for transport unless the reserve is critically low.
+        Eat(moth, moth.Read<double>("reserve") < UrgentReserve ? double.MaxValue : NormalMeal);
+    }
+
+    internal bool ProvisionOffspring(ComponentData moth)
+    {
+        double reserve = moth.Read<double>("reserve");
+        if (reserve < BirthThreshold) return false;
+        moth.Write("reserve", reserve - (BodyMass + OffspringReserve));
+        state.Write("births", state.Read<long>("births") + 1);
+        return true;
+    }
+
+    internal void Commit() => soil?.Commit();
+
+    private void Eat(ComponentData moth, double limit)
+    {
+        double cargo = moth.Read<double>("cargo"), reserve = moth.Read<double>("reserve");
+        double meal = Math.Min(cargo, Math.Min(limit, ReserveCapacity - reserve));
+        if (meal <= 0) return;
+        moth.Write("cargo", cargo - meal);
+        moth.Write("reserve", reserve + meal);
+        Account("cargoConsumed", meal);
+    }
+
+    private void ReturnMatter(Position position, double value)
+    {
+        if (soil is null) Account("externalizedMatter", value);
+        else soil.Deposit(soil.CellAt(position), value);
+    }
+
+    private void Account(string field, double value) => state.Write(field, state.Read<double>(field) + value);
+}
