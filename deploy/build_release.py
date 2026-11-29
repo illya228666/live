@@ -55,13 +55,19 @@ def smoke(cli, manifest, output, scratch, previous=None):
     write_json(scratch / "world.json", config)
     args = (cli, "world", "run", "--directory", restore, "--config", scratch / "world.json",
             "--mode", "world-only", "--scene-directory", scratch / "scene")
-    run(*args, "--speed", "100x", "--steps", "260", "--observation-copy", scratch / "public.json")
+    # Food first spawns at age 200. A one-step restore publishes exactly that frame,
+    # even when the new colony exhausts its biomass before the later checkpoint.
+    run(*args, "--speed", "100x", "--steps", "200", "--observation-copy", scratch / "public.json")
+    run(*args, "--speed", "Max", "--steps", "1")
+    first = json.loads((scratch / "scene/scene.json").read_text())
+    if first["age"] != 200:
+        raise RuntimeError("The scene did not publish the first food spawn checkpoint")
+    run(*args, "--speed", "Max", "--steps", "59")
     before = json.loads((restore / "observation.json").read_text())
     public = json.loads((scratch / "public.json").read_text())
     if (before["Frame"]["Agent"] is not None or public["mode"] != "WorldOnly"
-            or before["Frame"]["Age"] != 260):
+            or before["Frame"]["Age"] != 260 or before["SessionId"] != first["sessionId"]):
         raise RuntimeError("World Only did not start with the requested packages")
-    first = json.loads((scratch / "scene/scene.json").read_text())
     for module, visual in (("wildlife", "boar"), ("flora", "plant"), ("pollination", "moth")):
         if not any(package["id"] == module for package in manifest["modules"]):
             continue
