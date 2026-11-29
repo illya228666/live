@@ -4,9 +4,9 @@ using Xunit;
 
 namespace ArtificialLife.Tests;
 
-public sealed class GardenTests
+public sealed partial class GardenTests
 {
-    internal const string FloraVersion = "1.2.0";
+    internal const string FloraVersion = "1.3.0";
 
     [Fact]
     public void FloraPreservesExistingObjectsSpreadsWithinCapAndRestoresExactly()
@@ -328,7 +328,7 @@ public sealed class GardenTests
     {
         private readonly string directory = Path.Combine(Path.GetTempPath(), "live-garden-packages-" + Guid.NewGuid().ToString("N"));
         public RuntimeOptions Options { get; }
-        public GardenPackages(object? floraSettings = null)
+        public GardenPackages(object? floraSettings = null, Type? legacyFloraType = null)
         {
             var definitions = new[] {
                 (Id: "vision", Project: "Vision", Entry: "RuntimeVision", Schemas: new[] { "vision.appearance" }),
@@ -375,7 +375,7 @@ public sealed class GardenTests
             Directory.CreateDirectory(legacyFlora);
             File.Copy(legacyAssembly, Path.Combine(legacyFlora, legacyBinary));
             WorldCheckpoint.Atomic(Path.Combine(legacyFlora, "module.json"),
-                new ModuleManifest("flora", "1.0.0", 1, legacyBinary, typeof(LegacyFloraFixture).FullName!)
+                new ModuleManifest("flora", "1.0.0", 1, legacyBinary, (legacyFloraType ?? typeof(LegacyFloraFixture)).FullName!)
                 {
                     SupportsWorldOnly = true, Schemas = new() { ["flora.plant"] = 1 }, Provides = ["flora"],
                     LogicHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(legacyAssembly)))

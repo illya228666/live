@@ -6,12 +6,16 @@ namespace ArtificialLife.Modules.Garden;
 public sealed class RuntimeFlora : IRuntimeModule
 {
     public const string Plant = "flora.plant";
+    private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants;
+    private bool heritableDispersal, useInheritedCap;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds;
 
     public void Register(ModuleBuilder builder)
     {
-        maximumPlants = builder.Settings.Integer("maximumPlants", 48);
+        heritableDispersal = builder.Settings.Boolean("heritableDispersal");
+        maximumPlants = builder.Settings.Integer("maximumPlants", heritableDispersal ? int.MaxValue : 48);
+        useInheritedCap = heritableDispersal && builder.Settings.Integer("maximumPlants", 0) == 0;
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
@@ -23,6 +27,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         {
             data.Write("biomass", 0.2);
             data.Write("seedInSeconds", seedIntervalSeconds);
+            if (heritableDispersal) data.Write(FloraDispersal.TraitKey, 0.0);
         }));
         builder.Systems.Add(new("flora.grow", Update, ["food.spawn"]));
         builder.Metrics.Add(frame =>
@@ -39,9 +44,20 @@ public sealed class RuntimeFlora : IRuntimeModule
                 // Lifetime spawns by food.spawn, including those before Flora; this never counts Flora seedlings.
                 KeyValuePair.Create("foodSpawned", frame.ModuleState.TryGetValue("food", out var food) ? (double)food.Read<long>("spawned") : 0) };
         });
+        if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
     }
 
-    public void Migrate(RuntimeWorld world, ModuleManifest? previous) => world.State("flora");
+    public void Migrate(RuntimeWorld world, ModuleManifest? previous)
+    {
+        var state = world.State("flora");
+        if (!heritableDispersal) return;
+        if (useInheritedCap && previous is not null)
+        {
+            int previousCap = new RuntimeSettings(previous.Settings).Integer("maximumPlants", 0);
+            if (previousCap > 0) state.Write(InheritedCap, previousCap);
+        }
+        FloraDispersal.Migrate(world);
+    }
 
     private void Update(RuntimeWorld world)
     {
@@ -95,15 +111,18 @@ public sealed class RuntimeFlora : IRuntimeModule
 
         // All exhausted plants free their space and capacity before any seed is attempted.
         int count = survivors.Count;
+        int cap = useInheritedCap ? state.Read<int>(InheritedCap, maximumPlants) : maximumPlants;
         foreach (var (plant, grownBiomass) in survivors)
         {
             var data = plant.Require(Plant);
             double biomass = grownBiomass;
             double remaining = data.Read<double>("seedInSeconds") - dt;
-            if (biomass >= 0.85 && remaining <= 0 && count < maximumPlants)
+            if (biomass >= 0.85 && remaining <= 0 && count < cap)
             {
                 double angle = world.Random("flora") * Math.Tau;
-                double distance = 6 + world.Random("flora") * 8;
+                double sample = world.Random("flora");
+                var dispersal = heritableDispersal ? FloraDispersal.Read(data) : default;
+                double distance = heritableDispersal ? dispersal.Distance(sample) : 6 + sample * 8;
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
                 if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= 5))
                 {
@@ -113,9 +132,11 @@ public sealed class RuntimeFlora : IRuntimeModule
                     seed.Components["vision.appearance"] = new();
                     seed.Require("vision.appearance").Write("type", "vision.appearance.diamond.v1");
                     seed.Require("vision.appearance").Write("diameter", 2.0);
+                    // In this mode the new colony occupies its position before the next seed attempt.
+                    if (heritableDispersal) seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
-                    biomass -= 0.18;
+                    biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;
                 }
                 remaining = seedIntervalSeconds;
             }

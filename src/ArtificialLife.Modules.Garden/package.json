@@ -4,10 +4,10 @@
   "packages": [
     {
       "manifest": {
-        "id": "flora", "version": "1.2.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "flora", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
         "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
-        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {},
+        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
           "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]}]
