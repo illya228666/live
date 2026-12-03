@@ -38,7 +38,7 @@
         "id": "pollination", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimePollination",
         "provides": ["pollination"], "requires": ["flora", "grazing", "vision.appearance"],
-        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true},
+        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true, "mothMaintenancePerSecond": 0.00125},
         "visuals": [
           {"key": "moth", "component": "pollination.moth", "scene": "res://@id@/@version@/moth.tscn", "sprite": "assets/moth-sprite.png", "layer": 80, "color": "f2d5a3",
             "browser": {"label": "Мотылёк", "slot": "body", "size": 2.7},

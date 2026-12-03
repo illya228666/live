@@ -9,11 +9,15 @@ public sealed class RuntimePollination : IRuntimeModule
     private const int InitialPopulation = 6;
     private const double FlightSpeed = 6, VisitRadius = 1.5, PickupMass = 0.04, PickupBiomass = 0.75;
     private bool lifecycleEnabled, localNavigation;
+    private double maintenancePerSecond;
 
     public void Register(ModuleBuilder builder)
     {
         lifecycleEnabled = builder.Settings.Boolean("mothLifecycle");
         localNavigation = builder.Settings.Boolean("mothLocalNavigation");
+        maintenancePerSecond = builder.Settings.Number("mothMaintenancePerSecond", MothMetabolism.DefaultMaintenancePerSecond);
+        if (!double.IsFinite(maintenancePerSecond) || maintenancePerSecond <= 0)
+            throw new InvalidDataException("Pollination mothMaintenancePerSecond must be positive and finite.");
         if (localNavigation && !lifecycleEnabled) throw new InvalidDataException("Local moth navigation requires moth lifecycle.");
         builder.Components.Add(new(Moth, 2, (_, _) => false, (_, _, _) => { }));
         builder.Components.Add(new(Bloom, 1, (_, e) => e.Components.ContainsKey("flora.plant"), (_, _, data) => data.Write("glow", 0.0)));
@@ -111,7 +115,7 @@ public sealed class RuntimePollination : IRuntimeModule
     {
         double dt = world.Options.TimeStep;
         var state = world.State("pollination");
-        var metabolism = lifecycleEnabled ? new MothMetabolism(world, state) : null;
+        var metabolism = lifecycleEnabled ? new MothMetabolism(world, state, maintenancePerSecond) : null;
         var plants = world.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
         bool hasMatureFlower = lifecycleEnabled && plants.Any(plant => plant.Require("flora.plant").Read<double>("biomass") >= PickupBiomass);
         int searchingMoths = 0;
