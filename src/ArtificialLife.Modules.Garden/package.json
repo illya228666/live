@@ -1,6 +1,6 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests", "ArtificialLife.Tests.GrazingNutrientReturnTests"],
   "packages": [
     {
       "manifest": {
@@ -17,10 +17,10 @@
     },
     {
       "manifest": {
-        "id": "grazing", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "grazing", "version": "1.1.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeGrazing",
         "provides": ["grazing"], "requires": ["flora", "wildlife"],
-        "schemas": {"grazing.animal": 1, "grazing.scar": 1}, "stateSchemaVersion": 1, "settings": {},
+        "schemas": {"grazing.animal": 1, "grazing.scar": 1}, "stateSchemaVersion": 1, "settings": {"nutrientReturnFraction": 0.5},
         "visuals": [
           {"key": "grazer", "component": "grazing.animal", "scene": "res://@id@/@version@/grazer.tscn", "layer": 76,
             "bindings": [{"property": "rotation", "component": "wildlife.boar", "field": "heading"}, {"property": "alpha", "component": "grazing.animal", "field": "hunger", "scale": 0.6, "offset": 0.4}]},
