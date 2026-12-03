@@ -45,6 +45,8 @@ public sealed class RuntimeFlora : IRuntimeModule
                 KeyValuePair.Create("foodSpawned", frame.ModuleState.TryGetValue("food", out var food) ? (double)food.Read<long>("spawned") : 0) };
         });
         if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
+        if (builder.Settings.Boolean("habitatDiagnostics"))
+            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond));
     }
 
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
@@ -75,11 +77,10 @@ public sealed class RuntimeFlora : IRuntimeModule
             double heat = emitters.Sum(e =>
             {
                 var emitter = e.Require("temperature.emitter");
-                double distance = plant.Position.DistanceTo(e.Position), radius = emitter.Read<double>("radius");
-                return emitter.Read<double>("strength") * Math.Exp(-distance * distance / (2 * radius * radius));
+                return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
             });
-            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < 7);
-            double suitability = Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3);
+            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < FloraHabitat.CrowdingRadius);
+            double suitability = FloraHabitat.Suitability(heat, neighbors);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
@@ -117,14 +118,14 @@ public sealed class RuntimeFlora : IRuntimeModule
             var data = plant.Require(Plant);
             double biomass = grownBiomass;
             double remaining = data.Read<double>("seedInSeconds") - dt;
-            if (biomass >= 0.85 && remaining <= 0 && count < cap)
+            if (biomass >= FloraHabitat.MatureMass && remaining <= 0 && count < cap)
             {
                 double angle = world.Random("flora") * Math.Tau;
                 double sample = world.Random("flora");
                 var dispersal = heritableDispersal ? FloraDispersal.Read(data) : default;
                 double distance = heritableDispersal ? dispersal.Distance(sample) : 6 + sample * 8;
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
-                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= 5))
+                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= FloraHabitat.Spacing))
                 {
                     var seed = world.CreateEntity(position);
                     seed.Components["food.apple"] = new();
