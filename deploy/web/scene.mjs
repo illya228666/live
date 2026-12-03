@@ -20,6 +20,25 @@ export function legendItems(entities) {
   return [...items];
 }
 
+// An entity can have several layers (body, cargo glow, etc.). Count it once per label.
+export function legendCensus(entities) {
+  const entries = new Map();
+  for (const entity of entities) {
+    const labels = new Set();
+    for (const { label, color } of visibleAppearances(entity)) {
+      if (!label || labels.has(label)) continue;
+      labels.add(label);
+      const current = entries.get(label);
+      entries.set(label, { color: current?.color ?? color, count: (current?.count ?? 0) + 1 });
+    }
+  }
+  return entries;
+}
+
+export function focusOpacity(appearances, focus) {
+  return !focus || appearances.some(style => style.label === focus) ? 1 : .15;
+}
+
 export function compatible(previous, next) {
   return previous && previous.sessionId === next.sessionId && previous.epoch === next.epoch
     && previous.revision === next.revision && next.sequence > previous.sequence

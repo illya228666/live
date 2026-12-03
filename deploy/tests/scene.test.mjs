@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { compatible, legendItems, position, rotation, visibleAppearances } from "../web/scene.mjs";
+import { compatible, focusOpacity, legendCensus, legendItems, position, rotation, visibleAppearances } from "../web/scene.mjs";
 
 const frame = { sessionId: "world", epoch: "worker-a", revision: 1, sequence: 5, age: 15, width: 100, height: 100 };
 
@@ -50,4 +50,22 @@ test("moth cargo adds a variable glow without replacing the moth or its legend l
   assert.equal(visibleAppearances(atCargo(0.02))[1].alpha, 0.5);
   assert.equal(visibleAppearances(atCargo(0.04))[1].alpha, 1);
   assert.deepEqual(legendItems([atCargo(0), atCargo(0.04)]), [["Мотылёк", "#" + moth.color]]);
+});
+
+test("focus counts organisms, not visible layers, and keeps all layers of the focused organism", () => {
+  const moth = { label: "Moth", color: "#eac6a0", visible: true, scale: 1, alpha: 1 };
+  const leaf = { ...moth, label: "Plant", color: "#98cf80" };
+  const glow = { ...moth, label: "", primitive: "glow" };
+  const a = { appearance: [moth, glow, moth] };
+  const b = { appearance: [moth, {...leaf, visible: false}] };
+  const c = { appearance: [leaf] };
+  const census = legendCensus([a, b, c]);
+  assert.deepEqual([...census], [
+    ["Moth", { color: "#eac6a0", count: 2 }],
+    ["Plant", { color: "#98cf80", count: 1 }],
+  ]);
+  assert.equal(focusOpacity(visibleAppearances(a), "Moth"), 1);
+  assert.equal(focusOpacity(visibleAppearances(c), "Moth"), .15);
+  assert.equal(focusOpacity(visibleAppearances(b), "Plant"), .15);
+  assert.equal(focusOpacity(visibleAppearances(c), ""), 1);
 });

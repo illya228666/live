@@ -29,7 +29,20 @@ dt { color: #b7cbbf; font-size: .85rem; }
 dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 650; }
 h2 { margin: 19px 0 8px; font-size: .9rem; font-weight: 650; }
 .legend { padding: 0; margin: 0; list-style: none; color: #c1d4c9; font-size: .83rem; }
-.legend li { display: flex; align-items: center; gap: 9px; margin: 7px 0; }
+.legend li { margin: 5px 0; }
+.focus-choice, .focus-reset {
+  background: transparent; appearance: none; border: 1px solid #365249; border-radius: 7px;
+  color: #d7e8dc; font: inherit; padding: 6px 8px; cursor: pointer; min-height: 36px;
+}
+.focus-choice { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; }
+.focus-reset { font-size: .83rem; margin-bottom: 4px; }
+.focus-choice:hover, .focus-reset:hover { background: #1c3529; }
+.focus-choice[aria-pressed=true], .focus-reset[aria-pressed=true] {
+  border-color: #9cc991; background: #243f30; color: #f0faed;
+}
+.focus-choice:focus-visible, .focus-reset:focus-visible { outline: 2px solid #d8f6cd; outline-offset: 3px; }
+.species-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; color: #afc7b7; padding-inline-start: 4px; }
+.focus-note { color: #afc7b7; font-size: .79rem; margin: 12px 0 0; }
 .legend li[hidden] { display: none; }
 .mark { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px; }
 .last { color: #e4ab92; font-size: .8rem; margin: 18px 0 0; }
@@ -40,6 +53,7 @@ h2 { margin: 19px 0 8px; font-size: .9rem; font-weight: 650; }
   dl { display: flex; flex-wrap: wrap; gap: 8px 24px; padding-bottom: 9px; }
   .datum + .datum { margin-top: 0; }
   h2 { margin-top: 10px; }
-  .legend { display: flex; flex-wrap: wrap; column-gap: 15px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 0 8px; }
+  .focus-choice, .focus-reset { min-height: 42px; }
   .legend li { margin: 3px 0; }
 }

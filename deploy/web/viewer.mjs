@@ -1,4 +1,4 @@
-import { compatible, legendItems, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
+import { compatible, focusOpacity, legendCensus, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
 
 const canvas = document.querySelector("#world");
 const context = canvas.getContext("2d");
@@ -9,6 +9,8 @@ const age = document.querySelector("#age");
 const count = document.querySelector("#count");
 const legend = document.querySelector("#legend");
 const last = document.querySelector("#last-observation");
+const focusReset = document.querySelector("#focus-reset");
+const focusNote = document.querySelector("#focus-note");
 const numbers = new Intl.NumberFormat("ru");
 const time = new Intl.DateTimeFormat("ru", { timeStyle: "medium" });
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -24,23 +26,67 @@ let scheduled = 0;
 let pending = false;
 let surface = { width: 0, height: 0 };
 let groundSize = "";
-let legendKey = "";
+const legendNodes = new Map();
+let focus = "";
+let legendSerial = 0;
+let appearancesById = new Map();
+
+function updateFocus(next = "") {
+  focus = next;
+  for (const [name, { button }] of legendNodes)
+    button.setAttribute("aria-pressed", String(name === focus));
+  focusReset.setAttribute("aria-pressed", String(!focus));
+  focusNote.textContent = focus ? "В фокусе: " + focus : "Выбери вид, чтобы выделить его на карте.";
+}
 
 function updateLegend(entities) {
-  const entries = legendItems(entities);
-  const key = JSON.stringify(entries);
-  if (legendKey === key) return;
-  legendKey = key;
-  legend.replaceChildren(...entries.map(([name, color]) => {
-    const entry = document.createElement("li");
-    const dot = document.createElement("span");
-    dot.className = "mark";
-    dot.setAttribute("aria-hidden", "true");
-    dot.style.backgroundColor = color;
-    entry.append(dot, document.createTextNode(name));
-    return entry;
-  }));
+  const entries = legendCensus(entities);
+  for (const [name, { entry, button }] of legendNodes) {
+    if (entries.has(name)) continue;
+    if (button === document.activeElement) focusReset.focus({ preventScroll: true });
+    entry.remove();
+    legendNodes.delete(name);
+  }
+  for (const [name, { color, count }] of entries) {
+    if (!legendNodes.has(name)) {
+      const entry = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "focus-choice";
+      button.dataset.label = name;
+      button.setAttribute("aria-pressed", String(name === focus));
+      const dot = document.createElement("span");
+      dot.className = "mark";
+      dot.setAttribute("aria-hidden", "true");
+      const title = document.createElement("span");
+      title.textContent = name;
+      const badge = document.createElement("span");
+      badge.className = "species-count";
+      // Live counts update several times per second. Keep button names stable for keyboards and readers.
+      badge.id = "species-count-" + ++legendSerial;
+      badge.setAttribute("aria-hidden", "true");
+      button.setAttribute("aria-describedby", badge.id);
+      button.append(dot, title, badge);
+      entry.append(button);
+      legend.append(entry);
+      legendNodes.set(name, { entry, button, dot, badge });
+    }
+    const { dot, badge } = legendNodes.get(name);
+    if (dot.dataset.color !== color) {
+      dot.style.backgroundColor = color;
+      dot.dataset.color = color;
+    }
+    const value = numbers.format(count);
+    if (badge.textContent !== value) badge.textContent = value;
+  }
+  if (focus && !entries.has(focus)) updateFocus();
 }
+
+legend.addEventListener("click", event => {
+  const button = event.target.closest("button[data-label]");
+  if (button) updateFocus(focus === button.dataset.label ? "" : button.dataset.label);
+});
+focusReset.addEventListener("click", () => updateFocus());
 
 function connectionStatus(state) {
   if (connection.dataset.state !== state) {
@@ -66,6 +112,7 @@ async function poll() {
       previous = same ? new Map(frame.entities.map(entity => [entity.id, entity])) : new Map();
       duration = same ? Math.max(POLL_MS, Math.min(500, new Date(next.observedAt) - new Date(frame.observedAt))) : POLL_MS;
       frame = next;
+      appearancesById = new Map(next.entities.map(entity => [entity.id, visibleAppearances(entity)]));
       started = performance.now();
       age.textContent = numbers.format(frame.age);
       count.textContent = numbers.format(frame.entities.length);
@@ -176,16 +223,18 @@ function draw(now) {
     const current = position(entity, before, progress, Math.min(frame.width, frame.height) / 4);
     const x = current.x * unit;
     const y = current.y * unit;
-    for (const appearance of visibleAppearances(entity)) {
+    const appearances = appearancesById.get(entity.id);
+    const opacity = focusOpacity(appearances, focus);
+    for (const appearance of appearances) {
       const oldRotation = current === entity ? undefined : before?.appearance.find(item => item.key === appearance.key)?.rotation;
-      renders.push({ appearance, x, y, angle: rotation(oldRotation, appearance.rotation, progress) });
+      renders.push({ appearance, x, y, opacity, angle: rotation(oldRotation, appearance.rotation, progress) });
     }
   }
-  for (const { appearance, x, y, angle } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
+  for (const { appearance, x, y, opacity, angle } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
     context.save();
     context.translate(x, y);
     context.rotate(angle);
-    context.globalAlpha = appearance.alpha;
+    context.globalAlpha = appearance.alpha * opacity;
     const sprite = spriteFor(appearance.sprite);
     const size = appearance.size == null ? null : appearance.size * unit * appearance.scale;
     if (appearance.primitive === "glow") {
