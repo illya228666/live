@@ -8,14 +8,16 @@ public sealed class RuntimeSoil : IRuntimeModule
     internal const string Id = "soil";
     internal const string Root = "soil.root";
     internal const int Width = 16;
-    private double mineralizationPerSecond, uptakePerSecond;
+    private double mineralizationPerSecond, uptakePerSecond, mineralExchangePerSecond;
 
     public void Register(ModuleBuilder builder)
     {
         mineralizationPerSecond = builder.Settings.Number("mineralizationPerSecond", 0.015);
         uptakePerSecond = builder.Settings.Number("uptakePerSecond", 0.003);
+        mineralExchangePerSecond = builder.Settings.Number("mineralExchangePerSecond", 0);
         if (!double.IsFinite(mineralizationPerSecond) || mineralizationPerSecond < 0 ||
-            !double.IsFinite(uptakePerSecond) || uptakePerSecond < 0)
+            !double.IsFinite(uptakePerSecond) || uptakePerSecond < 0 ||
+            !double.IsFinite(mineralExchangePerSecond) || mineralExchangePerSecond < 0)
             throw new InvalidDataException("Invalid soil settings.");
         builder.Components.Add(new(Root, 1, (_, entity) => entity.Components.ContainsKey(RuntimeFlora.Plant),
             (_, _, data) => data.Write("uptakePerSecond", 0.0)));
@@ -25,12 +27,18 @@ public sealed class RuntimeSoil : IRuntimeModule
             var state = frame.ModuleState[Id];
             var roots = frame.Entities.Where(e => e.Components.ContainsKey(Root))
                 .Select(e => e.Components[Root].Read<double>("uptakePerSecond")).ToArray();
+            var mineral = state.Read<double[]>("mineral");
+            double oneSecondOfUptake = state.Read<double>("uptakePerSecond");
             return [
                 KeyValuePair.Create("organicAdded", state.Read<double>("organicAdded")),
                 KeyValuePair.Create("organicStock", state.Read<double[]>("organic").Sum()),
-                KeyValuePair.Create("mineralStock", state.Read<double[]>("mineral").Sum()),
+                KeyValuePair.Create("mineralStock", mineral.Sum()),
+                // A supplied cell can fund one root's configured uptake for one second.
+                KeyValuePair.Create("mineralSuppliedCells", (double)mineral.Count(mass => mass > 0 && mass >= oneSecondOfUptake)),
                 KeyValuePair.Create("mineralized", state.Read<double>("mineralized")),
                 KeyValuePair.Create("rootUptake", state.Read<double>("rootUptake")),
+                KeyValuePair.Create("mineralExported", state.Read<double>("mineralExported")),
+                KeyValuePair.Create("mineralTransferred", state.Read<double>("mineralTransferred")),
                 KeyValuePair.Create("activeRoots", (double)roots.Count(rate => rate > 0)),
                 KeyValuePair.Create("rootUptakePerSecond", roots.Sum())
             ];
@@ -62,9 +70,46 @@ public sealed class RuntimeSoil : IRuntimeModule
             mineral[i] += converted;
             total += converted;
         }
+        if (mineralExchangePerSecond > 0)
+            mineral = ExchangeMineral(state, mineral, world.Options.TimeStep);
         state.Write("organic", organic);
         state.Write("mineral", mineral);
         state.Write("mineralized", state.Read<double>("mineralized") + total);
+    }
+
+    private double[] ExchangeMineral(ComponentData state, double[] stock, double elapsed)
+    {
+        // Split at most half the stock across four edges, even after a very long step.
+        double weight = (1 - Math.Exp(-2 * mineralExchangePerSecond * elapsed)) / 8;
+        var next = new double[stock.Length];
+        double exported = 0, transferred = 0;
+        for (int y = 0; y < Width; y++)
+        for (int x = 0; x < Width; x++)
+        {
+            int cell = y * Width + x;
+            double share = stock[cell] * weight;
+            next[cell] += stock[cell] * (1 - 4 * weight);
+            if (x > 0) next[cell - 1] += share;
+            else exported += share;
+            if (y > 0) next[cell - Width] += share;
+            else exported += share;
+            if (x < Width - 1)
+            {
+                next[cell + 1] += share;
+                transferred += Math.Abs(stock[cell] - stock[cell + 1]) * weight;
+            }
+            else exported += share;
+            if (y < Width - 1)
+            {
+                next[cell + Width] += share;
+                transferred += Math.Abs(stock[cell] - stock[cell + Width]) * weight;
+            }
+            else exported += share;
+        }
+        state.Write("mineralExported", state.Read<double>("mineralExported") + exported);
+        // Count the absolute net exchange across each internal edge once.
+        state.Write("mineralTransferred", state.Read<double>("mineralTransferred") + transferred);
+        return next;
     }
 }
 

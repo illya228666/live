@@ -1,6 +1,6 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests"],
   "packages": [
     {
       "manifest": {
@@ -55,9 +55,9 @@
     },
     {
       "manifest": {
-        "id": "soil", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "soil", "version": "1.1.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeSoil",
-        "provides": ["soil"], "requires": ["flora.soil-exchange"], "schemas": {"soil.root": 1}, "settings": {},
+        "provides": ["soil"], "requires": ["flora.soil-exchange"], "schemas": {"soil.root": 1}, "settings": {"mineralExchangePerSecond": 0.012},
         "visuals": [
           {"key": "root-uptake", "component": "soil.root", "layer": 54, "color": "9fce87",
             "browser": {"primitive": "glow", "size": 7.2, "only": true},
