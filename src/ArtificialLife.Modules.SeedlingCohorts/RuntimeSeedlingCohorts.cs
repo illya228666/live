@@ -81,6 +81,13 @@ public sealed class RuntimeSeedlingCohorts : IRuntimeModule
             state.Values.Remove(key);
         }
         state.Write("pending", pending - due.Length);
+
+        // Checkpoint restore rebuilds this dictionary in iteration order. Compact its
+        // deleted slots now so a new birth appends in both live and restored worlds.
+        var remaining = state.Values.ToArray();
+        state.Values.Clear();
+        foreach (var (key, value) in remaining)
+            state.Values.Add(key, value);
     }
 
     private static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame)
