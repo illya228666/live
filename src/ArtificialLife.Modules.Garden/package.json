@@ -1,16 +1,19 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests", "ArtificialLife.Tests.GrazingNutrientReturnTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.FloraSeedBudgetTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests", "ArtificialLife.Tests.GrazingNutrientReturnTests"],
   "packages": [
     {
       "manifest": {
         "id": "flora", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
         "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
-        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true},
+        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "seedAllocationFraction": 0.18, "seedProtectedMass": 0.76},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
-          "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]}]
+          "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]},
+          {"key": "seed-reserve", "component": "flora.plant", "layer": 54, "color": "e9aac6",
+            "browser": {"primitive": "glow", "size": 6.8, "only": true},
+            "bindings": [{"property": "alpha", "component": "flora.plant", "field": "seedReserveMass", "scale": 12, "offset": -2.25}]}]
       },
       "files": {"assets/plant-sprite.png": "../../assets/garden/plant-sprite.png"},
       "visualPack": {"source": "../../assets/garden", "file": "garden.pck"}

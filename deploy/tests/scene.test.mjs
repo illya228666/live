@@ -63,3 +63,16 @@ test("ground glow follows actual grazing nutrient return, not the animal's prese
   assert.deepEqual(glow.bindings.map(binding => [binding.property, binding.component, binding.field]),
     [["alpha", "grazing.animal", "soilReturnPerSecond"]]);
 });
+
+test("the seed glow only represents a near-full reserve and never duplicates plant counts", () => {
+  const descriptor = JSON.parse(readFileSync(new URL("../../src/ArtificialLife.Modules.Garden/package.json", import.meta.url), "utf8"));
+  const flora = descriptor.packages.find(item => item.manifest.id === "flora").manifest;
+  const glow = flora.visuals.find(item => item.key === "seed-reserve");
+  assert.equal(glow.browser.primitive, "glow");
+  assert.equal(glow.browser.only, true);
+  assert.equal(glow.browser.label, undefined);
+  const binding = glow.bindings.find(item => item.property === "alpha");
+  assert.equal(binding.field, "seedReserveMass");
+  assert.ok(0.18 * binding.scale + binding.offset <= 0);
+  assert.ok(0.24 * binding.scale + binding.offset > 0);
+});
