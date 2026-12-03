@@ -62,6 +62,15 @@ public sealed class SeedlingCohortTests
         Assert.Equal(1, world.CaptureMetrics()[Id + ":survived_unknownMass"]);
         Assert.Equal(0, world.CaptureMetrics()[Id + ":untrackedNewColonies"]);
         Assert.DoesNotContain(world.Snapshot().ModuleState[Id].Values.Keys, key => key.StartsWith("pending:", StringComparison.Ordinal));
+
+        // Add another colony after completed entries were removed, immediately after a new checkpoint.
+        // The uninterrupted and restored states must serialize identically, not just contain equal values.
+        string afterWindows = WorldCheckpoint.Save(Path.Combine(packages.Options.PackageRoot, "after-windows"), world);
+        using var compactedRestore = WorldCheckpoint.Open(afterWindows);
+        world.AdvanceWorld();
+        compactedRestore.AdvanceWorld();
+        AssertCounts(world, completed: 4, survived: 2, pending: 1);
+        Assert.Equal(world.Snapshot(), compactedRestore.Snapshot());
     }
 
     [Fact]
@@ -158,6 +167,7 @@ public sealed class CohortFloraFixture : IRuntimeModule
                 Add(world, 22, 0.15);
             }
             if (world.Age == 12) Add(world, 23, null);
+            if (world.Age == 213) Add(world, 24, 0.3);
             if (world.Age == 211) world.Entities.RemoveAll(entity => entity.Position.X == 20);
         }, ["food.spawn"]));
         builder.Systems.Add(new("flora.test-exhaustion", world =>
