@@ -1,0 +1,14 @@
+{
+  "project": "ArtificialLife.Modules.SeedlingCohorts.csproj",
+  "testClasses": ["ArtificialLife.Tests.SeedlingCohortTests"],
+  "packages": [
+    {
+      "manifest": {
+        "id": "seedling-cohorts", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "entryType": "ArtificialLife.Modules.SeedlingCohorts.RuntimeSeedlingCohorts",
+        "requires": ["flora"], "schemas": {"seedling-cohorts.enrolled": 1}, "stateSchemaVersion": 1,
+        "settings": {}
+      }
+    }
+  ]
+}
