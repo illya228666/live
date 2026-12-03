@@ -1,6 +1,6 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.MothLifecycleTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests"],
   "packages": [
     {
       "manifest": {
