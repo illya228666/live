@@ -24,6 +24,9 @@
         "visuals": [
           {"key": "grazer", "component": "grazing.animal", "scene": "res://@id@/@version@/grazer.tscn", "layer": 76,
             "bindings": [{"property": "rotation", "component": "wildlife.boar", "field": "heading"}, {"property": "alpha", "component": "grazing.animal", "field": "hunger", "scale": 0.6, "offset": 0.4}]},
+          {"key": "nutrient-return", "component": "grazing.animal", "layer": 58, "color": "dbb06a",
+            "browser": {"primitive": "glow", "size": 8, "only": true},
+            "bindings": [{"property": "alpha", "component": "grazing.animal", "field": "soilReturnPerSecond", "scale": 45}]},
           {"key": "scar", "component": "grazing.scar", "scene": "res://@id@/@version@/scar.tscn", "layer": 57,
             "bindings": [{"property": "alpha", "component": "grazing.scar", "field": "pressure"}]}
         ]

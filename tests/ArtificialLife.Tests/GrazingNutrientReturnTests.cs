@@ -56,6 +56,7 @@ public sealed class GrazingNutrientReturnTests
         double release = 0.165 * (1 - Math.Pow(0.5, 1.0 / 20));
         Assert.Equal(0.165 - release, animalState.Read<double>("reserveMass"), 12);
         Assert.Equal(hasSoil ? release : 0, ledger.Read<double>("returnedMass"), 12);
+        Assert.Equal(hasSoil ? release : 0, animalState.Read<double>("soilReturnPerSecond"), 12);
         Assert.Equal(hasSoil ? 0.165 : 0.165 + release, ledger.Read<double>("externalizedMass"), 12);
         if (hasSoil)
         {

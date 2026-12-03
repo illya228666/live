@@ -87,6 +87,9 @@ public sealed class RuntimeGrazing : IRuntimeModule
                 }
             }
             data.Write("hunger", hunger); data.Write("biteInSeconds", biteIn);
+            double returning = soilState is null ? 0 : released / dt;
+            if (returning != data.Read<double>("soilReturnPerSecond"))
+                data.Write("soilReturnPerSecond", returning);
             if (reserve != previousReserve) data.Write("reserveMass", reserve);
         }
         soil?.Commit();

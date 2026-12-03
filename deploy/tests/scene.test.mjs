@@ -51,3 +51,15 @@ test("moth cargo adds a variable glow without replacing the moth or its legend l
   assert.equal(visibleAppearances(atCargo(0.04))[1].alpha, 1);
   assert.deepEqual(legendItems([atCargo(0), atCargo(0.04)]), [["Мотылёк", "#" + moth.color]]);
 });
+
+test("ground glow follows actual grazing nutrient return, not the animal's presence", () => {
+  const path = new URL("../../src/ArtificialLife.Modules.Garden/package.json", import.meta.url);
+  const garden = JSON.parse(readFileSync(path, "utf8"));
+  const { visuals } = garden.packages.find(item => item.manifest.id === "grazing").manifest;
+  const glow = visuals.find(item => item.key === "nutrient-return");
+  assert.equal(glow.browser.primitive, "glow");
+  assert.equal(glow.browser.label, undefined);
+  assert.ok(glow.layer < visuals.find(item => item.key === "grazer").layer);
+  assert.deepEqual(glow.bindings.map(binding => [binding.property, binding.component, binding.field]),
+    [["alpha", "grazing.animal", "soilReturnPerSecond"]]);
+});
