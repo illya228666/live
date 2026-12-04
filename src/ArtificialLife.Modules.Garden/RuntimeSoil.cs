@@ -113,6 +113,8 @@ public sealed class RuntimeSoil : IRuntimeModule
     }
 }
 
+internal readonly record struct SoilClaim(int Cell, double Mass);
+
 internal sealed class SoilExchange(ComponentData state, WorldOptions options)
 {
     private readonly double[] organic = state.Read<double[]>("organic");
@@ -130,6 +132,49 @@ internal sealed class SoilExchange(ComponentData state, WorldOptions options)
     }
 
     internal void Claim(int cell, double mass) => demand[cell] += mass;
+
+    internal List<SoilClaim>? ClaimRoots(Position position, int home, double radius, double requested)
+    {
+        if (requested == 0) return null;
+        const int side = RuntimeSoil.Width;
+        int first = CellAt(new Position(Math.Max(0, position.X - radius), Math.Max(0, position.Y - radius)));
+        int last = CellAt(new Position(Math.Min(options.Width, position.X + radius), Math.Min(options.Height, position.Y + radius)));
+        double cellWidth = options.Width / side, cellHeight = options.Height / side;
+        double radiusSquared = radius * radius;
+        List<SoilClaim>? claims = null;
+        double stock = 0;
+        for (int y = first / side; y <= last / side; y++)
+        for (int x = first % side; x <= last % side; x++)
+        {
+            int cell = y * side + x;
+            if (mineral[cell] <= 0) continue;
+            double dx = (x + 0.5) * cellWidth - position.X;
+            double dy = (y + 0.5) * cellHeight - position.Y;
+            if (cell != home && dx * dx + dy * dy > radiusSquared) continue;
+            (claims ??= []).Add(new(cell, mineral[cell]));
+            stock += mineral[cell];
+        }
+        if (claims is null) return null;
+
+        // Allocate each plant's single budget over the mineral it can reach.
+        // Other plants still share each cell in proportion to these simultaneous claims.
+        for (int i = 0; i < claims.Count; i++)
+        {
+            var (cell, available) = claims[i];
+            double mass = requested * (available / stock);
+            Claim(cell, mass);
+            claims[i] = new(cell, mass);
+        }
+        return claims;
+    }
+
+    internal double Uptake(List<SoilClaim>? claims)
+    {
+        if (claims is null) return 0;
+        double taken = 0;
+        foreach (var (cell, mass) in claims) taken += Uptake(cell, mass);
+        return taken;
+    }
 
     internal double Uptake(int cell, double claimed)
     {

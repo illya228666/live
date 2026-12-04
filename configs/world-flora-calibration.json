@@ -1,0 +1,31 @@
+{
+  "mode": "WorldOnly",
+  "world": { "width": 100, "height": 100, "timeStep": 0.25 },
+  "packageRoot": "artifacts/flora-calibration/catalog",
+  "packages": [
+    { "id": "vision", "version": "flora-calibration-v1" },
+    { "id": "temperature", "version": "flora-calibration-v1" },
+    { "id": "hunger", "version": "flora-calibration-v1" },
+    { "id": "food", "version": "flora-calibration-v1" },
+    { "id": "homeostasis", "version": "flora-calibration-v1" },
+    { "id": "wildlife", "version": "flora-calibration-v1" },
+    { "id": "flora", "version": "flora-calibration-v1" },
+    { "id": "soil", "version": "flora-calibration-v1" },
+    { "id": "grazing", "version": "flora-calibration-v1" },
+    { "id": "pollination", "version": "flora-calibration-v1" },
+    { "id": "seedling-cohorts", "version": "flora-calibration-v1" },
+    { "id": "water-cycle", "version": "flora-calibration-v1" }
+  ],
+  "settings": {
+    "flora": {
+      "heritableDispersal": true,
+      "habitatDiagnostics": true,
+      "crowdingRadius": 8.0,
+      "competitionRampSeconds": 375,
+      "initialPlantCount": 36,
+      "maintenancePerSecond": 0.004,
+      "rootRadius": 8.0,
+      "seedSpacing": 6.75
+    }
+  }
+}

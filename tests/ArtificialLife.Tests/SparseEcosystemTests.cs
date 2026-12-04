@@ -9,6 +9,90 @@ namespace ArtificialLife.Tests;
 public sealed class SparseEcosystemTests
 {
     [Fact]
+    public void FreshWorldSowsOneFounderPerZoneAndRestoresWithoutResowing()
+    {
+        using var packages = new GardenTests.GardenPackages(floraSettings: new
+        {
+            initialPlantCount = 36, heritableDispersal = true, rootRadius = 8.0
+        });
+        var options = packages.Options with
+        {
+            WorldSeed = 42,
+            Packages = [.. packages.Options.Packages, new("flora", GardenTests.FloraVersion), new("soil", "1.0.0")]
+        };
+        using var first = new RuntimeSession(options);
+        using var second = new RuntimeSession(options);
+        using var otherSeed = new RuntimeSession(options with { WorldSeed = 43 });
+        static EntitySnapshot[] Plants(RuntimeSession world) =>
+            world.Snapshot().Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
+
+        var founders = Plants(first);
+        Assert.Equal(0, first.Age);
+        Assert.Equal(36, founders.Length);
+        Assert.Equal(36, founders.Select(e => (
+            (int)(e.Position.X * 6 / options.World.Width),
+            (int)(e.Position.Y * 6 / options.World.Height))).Distinct().Count());
+        Assert.All(founders, e => Assert.Equal(0.8, e.Components["flora.plant"].Read<double>("biomass")));
+        Assert.Equal(founders.Select(e => e.Position), Plants(second).Select(e => e.Position));
+        Assert.False(founders.Select(e => e.Position).SequenceEqual(Plants(otherSeed).Select(e => e.Position)));
+        GardenTests.AssertExactContinuation(first);
+
+        using var older = new RuntimeSession(packages.Options);
+        older.AdvanceWorld();
+        var outcome = older.Activate(new("late-flora", [new("flora", GardenTests.FloraVersion)]));
+        Assert.True(outcome.Accepted, outcome.Message);
+        Assert.Empty(Plants(older));
+    }
+
+    [Theory]
+    [InlineData(0.002, 0.001)]
+    [InlineData(0.02, 0.003)]
+    public void ExpandedRootsShareNearbyCellsAndRespectThePerPlantLimit(double available, double expectedUptake)
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        var first = Plant(world, new(3.125, 3.125), 0.5);
+        var second = Plant(world, new(9.375, 9.375), 0.5);
+        var minerals = new double[16 * 16];
+        minerals[1] = available / 2;
+        minerals[16] = available / 2;
+        minerals[^1] = 1.0;
+        var soil = world.State("soil");
+        soil.Write("uptakePerSecond", 0.003);
+        soil.Write("organic", new double[minerals.Length]);
+        soil.Write("mineral", minerals);
+        var control = world.Copy();
+
+        Grow(new { })(control);
+        Grow(new { rootRadius = 8.0 })(world);
+
+        foreach (var plant in new[] { first, second })
+            Assert.Equal(expectedUptake, Mass(plant) - Mass(control.Entities.Single(e => e.Id == plant.Id)), 12);
+        Assert.Equal(expectedUptake * 2, soil.Read<double>("rootUptake"), 12);
+        Assert.Equal(available / 2 - expectedUptake, soil.Read<double[]>("mineral")[1], 12);
+        Assert.Equal(available / 2 - expectedUptake, soil.Read<double[]>("mineral")[16], 12);
+        Assert.Equal(1.0, soil.Read<double[]>("mineral")[^1]);
+        Assert.Equal(0.0, control.State("soil").Read<double>("rootUptake"));
+    }
+
+    [Fact]
+    public void LowerMaintenanceKeepsAHeatStressedPlantAliveLonger()
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        var plant = Plant(world, new(50, 50), 0.004);
+        var heat = world.CreateEntity(plant.Position).Components["temperature.emitter"] = new();
+        heat.Write("strength", 40.0);
+        heat.Write("radius", 10.0);
+        var control = world.Copy();
+
+        Grow(new { })(control);
+        Grow(new { maintenancePerSecond = 0.0045 })(world);
+
+        Assert.DoesNotContain(control.Entities, e => e.Id == plant.Id);
+        Assert.Contains(plant, world.Entities);
+        Assert.Equal(0.0004, Mass(plant), 12);
+    }
+
+    [Fact]
     public void LargerCompetitionRadiusOnlyChangesPlantsWithLocalNeighbors()
     {
         var world = new RuntimeWorld { Agent = null! };

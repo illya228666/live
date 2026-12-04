@@ -7,15 +7,18 @@ public sealed class RuntimeFlora : IRuntimeModule
 {
     public const string Plant = "flora.plant";
     private const string InheritedCap = "dispersalMaximumPlants";
-    private int maximumPlants;
+    private int maximumPlants, initialPlantCount;
     private bool heritableDispersal, useInheritedCap;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
+    private double rootRadius;
 
     public void Register(ModuleBuilder builder)
     {
         heritableDispersal = builder.Settings.Boolean("heritableDispersal");
         maximumPlants = builder.Settings.Integer("maximumPlants", heritableDispersal ? int.MaxValue : 48);
         useInheritedCap = heritableDispersal && builder.Settings.Integer("maximumPlants", 0) == 0;
+        initialPlantCount = builder.Settings.Integer("initialPlantCount", 0);
+        rootRadius = builder.Settings.Number("rootRadius", 0);
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
@@ -26,15 +29,15 @@ public sealed class RuntimeFlora : IRuntimeModule
             !double.IsFinite(crowdingRadius) || crowdingRadius <= 0 ||
             !double.IsFinite(seedSpacing) || seedSpacing <= 0)
             throw new InvalidDataException("Invalid flora spacing settings.");
-        if (maximumPlants < 1 || !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
+        if (maximumPlants < 1 || initialPlantCount < 0 || initialPlantCount > maximumPlants ||
+            !double.IsFinite(rootRadius) || rootRadius < 0 ||
+            !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
             !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
             !double.IsFinite(seedIntervalSeconds) || seedIntervalSeconds <= 0)
             throw new InvalidDataException("Invalid flora settings.");
         builder.Components.Add(new(Plant, 1, (_, e) => e.Components.ContainsKey("food.apple"), (_, _, data) =>
         {
-            data.Write("biomass", 0.2);
-            data.Write("seedInSeconds", seedIntervalSeconds);
-            if (heritableDispersal) data.Write(FloraDispersal.TraitKey, 0.0);
+            InitializePlant(data, 0.2, seedIntervalSeconds);
         }));
         builder.Systems.Add(new("flora.grow", Update, ["food.spawn"]));
         builder.Metrics.Add(frame =>
@@ -89,6 +92,9 @@ public sealed class RuntimeFlora : IRuntimeModule
             state.Values.Remove("crowdingRampFrom");
             state.Values.Remove("activeCrowdingRadius");
         }
+        if (initialPlantCount > 0 && previous is null && world.Age == 0 && !world.HasAgent &&
+            !world.Entities.Any(entity => entity.Components.ContainsKey("food.apple")))
+            SowFounders(world);
         if (!heritableDispersal) return;
         if (useInheritedCap && previous is not null)
         {
@@ -103,7 +109,8 @@ public sealed class RuntimeFlora : IRuntimeModule
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
-        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth, int SoilCell, double Demand)>(plants.Length);
+        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth,
+            int SoilCell, double Demand, List<SoilClaim>? RootClaims)>(plants.Length);
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
@@ -132,13 +139,14 @@ public sealed class RuntimeFlora : IRuntimeModule
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
             double demand = soil is null ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
-            soil?.Claim(cell, demand);
-            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand));
+            var rootClaims = rootRadius > 0 ? soil?.ClaimRoots(plant.Position, cell, rootRadius, demand) : null;
+            if (rootRadius == 0) soil?.Claim(cell, demand);
+            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand, rootClaims));
         }
 
-        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand) in growth)
+        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand, rootClaims) in growth)
         {
-            double uptake = soil?.Uptake(cell, demand) ?? 0;
+            double uptake = rootRadius > 0 ? soil?.Uptake(rootClaims) ?? 0 : soil?.Uptake(cell, demand) ?? 0;
             double biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
             // At exhaustion only the available tissue was spent. Deletion adds no second deposit.
             soil?.Deposit(cell, Math.Min(maintenancePerSecond * dt, initialMass + growthPerSecond * suitability * dt + uptake));
@@ -174,12 +182,7 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
                 if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= seedSpacing))
                 {
-                    var seed = world.CreateEntity(position);
-                    seed.Components["food.apple"] = new();
-                    seed.Components["nutrition"] = new(); seed.Require("nutrition").Write("reduction", 0.2);
-                    seed.Components["vision.appearance"] = new();
-                    seed.Require("vision.appearance").Write("type", "vision.appearance.diamond.v1");
-                    seed.Require("vision.appearance").Write("diameter", 2.0);
+                    var seed = CreatePlantEntity(world, position);
                     // In this mode the new colony occupies its position before the next seed attempt.
                     if (heritableDispersal) seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
                     count++;
@@ -191,5 +194,44 @@ public sealed class RuntimeFlora : IRuntimeModule
             data.Write("biomass", biomass);
             data.Write("seedInSeconds", Math.Max(-seedIntervalSeconds, remaining));
         }
+    }
+
+    private void SowFounders(RuntimeWorld world)
+    {
+        const string stream = "flora.founders";
+        world.State("rng:" + stream).Write("state", world.State("rng:flora").Read<ulong>("state") ^ 0x9DE6B871BDC0CB9BUL);
+        int columns = (int)Math.Clamp(Math.Ceiling(Math.Sqrt(initialPlantCount * (world.Options.Width / world.Options.Height))),
+            1, initialPlantCount);
+        int rows = (int)Math.Ceiling((double)initialPlantCount / columns);
+        double cellWidth = world.Options.Width / columns;
+        double cellHeight = world.Options.Height / rows;
+        for (int i = 0; i < initialPlantCount; i++)
+        {
+            double x = (i % columns + 0.3 + world.Random(stream) * 0.4) * cellWidth;
+            double y = (i / columns + 0.3 + world.Random(stream) * 0.4) * cellHeight;
+            var founder = CreatePlantEntity(world, new Position(x, y));
+            var data = founder.Components[Plant] = new();
+            InitializePlant(data, 0.8, seedIntervalSeconds * (1 + world.Random(stream)));
+        }
+    }
+
+    private void InitializePlant(ComponentData data, double biomass, double seedDelay)
+    {
+        data.Write("biomass", biomass);
+        data.Write("seedInSeconds", seedDelay);
+        if (heritableDispersal) data.Write(FloraDispersal.TraitKey, 0.0);
+    }
+
+    private static RuntimeEntity CreatePlantEntity(RuntimeWorld world, Position position)
+    {
+        var entity = world.CreateEntity(position);
+        entity.Components["food.apple"] = new();
+        entity.Components["nutrition"] = new();
+        entity.Require("nutrition").Write("reduction", 0.2);
+        entity.Components["vision.appearance"] = new();
+        var appearance = entity.Require("vision.appearance");
+        appearance.Write("type", "vision.appearance.diamond.v1");
+        appearance.Write("diameter", 2.0);
+        return entity;
     }
 }
