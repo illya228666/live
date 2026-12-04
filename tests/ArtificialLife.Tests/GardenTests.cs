@@ -349,6 +349,14 @@ public sealed partial class GardenTests
                 Directory.CreateDirectory(destination);
                 string binary = Path.Combine(RuntimeDefaults.RepositoryRoot(), "src", assembly, "bin", "Release", "net10.0", assembly + ".dll");
                 File.Copy(binary, Path.Combine(destination, assembly + ".dll"));
+                var logicFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (definition.Project == "Garden")
+                    foreach (string dependency in new[] { assembly + ".deps.json", "ArtificialLife.Modules.Reproduction.dll" })
+                    {
+                        string source = Path.Combine(Path.GetDirectoryName(binary)!, dependency);
+                        File.Copy(source, Path.Combine(destination, dependency));
+                        logicFiles[dependency] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source)));
+                    }
                 var manifest = new ModuleManifest(definition.Id, version, 1, assembly + ".dll", assembly + "." + definition.Entry)
                 {
                     SupportsWorldOnly = true, Schemas = definition.Schemas.ToDictionary(key => key, key => key == "pollination.moth" ? 2 : 1),
@@ -356,6 +364,7 @@ public sealed partial class GardenTests
                     Requires = definition.Id == "soil" ? ["flora.soil-exchange"] : [],
                     Settings = System.Text.Json.JsonSerializer.SerializeToElement(definition.Id == "flora" ? floraSettings ?? new { } : new { }),
                     Provides = new[] { "vision.appearance", "nutrition", "flora", "flora.soil-exchange", "wildlife" }.Where(key => key.StartsWith(definition.Id == "vision" ? "vision" : definition.Id == "hunger" ? "nutrition" : definition.Id, StringComparison.Ordinal)).ToArray(),
+                    LogicFiles = logicFiles,
                     LogicHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(binary)))
                 };
                 WorldCheckpoint.Atomic(Path.Combine(destination, "module.json"), manifest);
@@ -383,6 +392,12 @@ public sealed partial class GardenTests
             Options = new() { Mode = RuntimeMode.WorldOnly, World = new() { TimeStep = 0.25 }, PackageRoot = directory,
                 Packages = definitions.Where(d => d.Id is not ("flora" or "grazing" or "pollination" or "soil")).Select(d => new PackageReference(d.Id, "1.0.0")).ToArray() };
         }
+        internal static void CopyLogic(string source, string destination, ModuleManifest manifest)
+        {
+            foreach (string file in manifest.LogicFiles.Keys.Prepend(manifest.Assembly))
+                File.Copy(Path.Combine(source, file), Path.Combine(destination, file));
+        }
+
         public void Dispose() => Directory.Delete(directory, true);
     }
 }

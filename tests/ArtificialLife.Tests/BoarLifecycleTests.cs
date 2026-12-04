@@ -265,7 +265,7 @@ public sealed class BoarLifecycleTests(ITestOutputHelper output)
         };
         string destination = catalogue.DirectoryFor(Candidate);
         Directory.CreateDirectory(destination);
-        File.Copy(Path.Combine(catalogue.DirectoryFor(old), candidate.Assembly), Path.Combine(destination, candidate.Assembly));
+        GardenTests.GardenPackages.CopyLogic(catalogue.DirectoryFor(old), destination, candidate);
         WorldCheckpoint.Atomic(Path.Combine(destination, "module.json"), candidate);
         return packages;
     }

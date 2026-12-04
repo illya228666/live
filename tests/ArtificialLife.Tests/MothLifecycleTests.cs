@@ -200,7 +200,7 @@ public sealed partial class MothLifecycleTests
         var manifest = catalog.Read(previous) with { Version = "1.2.0", Settings = JsonSerializer.SerializeToElement(new { mothLifecycle = true }) };
         string target = catalog.DirectoryFor(new("pollination", manifest.Version));
         Directory.CreateDirectory(target);
-        File.Copy(Path.Combine(catalog.DirectoryFor(previous), manifest.Assembly), Path.Combine(target, manifest.Assembly));
+        GardenTests.GardenPackages.CopyLogic(catalog.DirectoryFor(previous), target, manifest);
         WorldCheckpoint.Atomic(Path.Combine(target, "module.json"), manifest);
         return manifest;
     }

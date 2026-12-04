@@ -94,7 +94,7 @@ public sealed class GrazingNutrientReturnTests
         };
         string target = catalog.DirectoryFor(candidate);
         Directory.CreateDirectory(target);
-        File.Copy(Path.Combine(catalog.DirectoryFor(legacy), manifest.Assembly), Path.Combine(target, manifest.Assembly));
+        GardenTests.GardenPackages.CopyLogic(catalog.DirectoryFor(legacy), target, manifest);
         WorldCheckpoint.Atomic(Path.Combine(target, "module.json"), manifest);
         using var original = new RuntimeSession(packages.Options);
         Assert.True(original.Activate(new("legacy", [new("flora", GardenTests.FloraVersion), legacy, new("soil", "1.0.0")])).Accepted);

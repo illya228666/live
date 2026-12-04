@@ -7,6 +7,9 @@
     "homeostasis",
     "wildlife"
   ],
+  "sharedInputs": {
+    "src/ArtificialLife.Modules.Garden/package.json": ["src/ArtificialLife.Modules.Reproduction"]
+  },
   "modules": [
     {
       "id": "flora",

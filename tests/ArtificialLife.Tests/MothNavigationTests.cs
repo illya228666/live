@@ -137,8 +137,7 @@ public sealed partial class MothLifecycleTests
         var catalog = new PackageCatalog(root);
         string target = catalog.DirectoryFor(new("pollination", manifest.Version));
         Directory.CreateDirectory(target);
-        File.Copy(Path.Combine(catalog.DirectoryFor(new("pollination", legacy.Version)), manifest.Assembly),
-            Path.Combine(target, manifest.Assembly));
+        GardenTests.GardenPackages.CopyLogic(catalog.DirectoryFor(new("pollination", legacy.Version)), target, manifest);
         WorldCheckpoint.Atomic(Path.Combine(target, "module.json"), manifest);
         return manifest;
     }
