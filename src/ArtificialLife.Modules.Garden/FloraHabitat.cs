@@ -17,7 +17,7 @@ internal static class FloraHabitat
         return strength * Math.Exp(-distance * distance / (2 * radius * radius));
     }
 
-    internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance)
+    internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance, double moistureStrength = 0)
     {
         var plants = frame.Entities.Where(e => e.Components.ContainsKey(RuntimeFlora.Plant)).ToArray();
         var masses = plants.Select(e => e.Components[RuntimeFlora.Plant].Read<double>("biomass")).ToArray();
@@ -26,6 +26,9 @@ internal static class FloraHabitat
                 Radius: e.Components["temperature.emitter"].Read<double>("radius"))).ToArray();
         double maximumUptake = frame.ModuleState.TryGetValue(RuntimeSoil.Id, out var soil)
             ? soil.Read<double>("uptakePerSecond") : 0;
+        var moisture = moistureStrength > 0 && maximumUptake > 0 ? FloraMoisture.Create(frame.Entities
+            .Where(e => e.Components.ContainsKey(FloraMoisture.Ground))
+            .Select(e => (e.Position, e.Components[FloraMoisture.Ground].Read<double>("wetness")))) : null;
         int open = 0, viable = 0, heatBlocked = 0;
         for (int iy = 0; iy < Side; iy++)
         for (int ix = 0; ix < Side; ix++)
@@ -44,9 +47,10 @@ internal static class FloraHabitat
             open++;
             double heat = 0;
             foreach (var source in emitters) heat += HeatAt(at, source.Position, source.Strength, source.Radius);
-            double bestCase = growth * Suitability(heat, neighbors) - maintenance + maximumUptake;
+            double localLimit = maximumUptake * FloraMoisture.UptakeFactor(moisture?.At(at) ?? 0.5, moistureStrength);
+            double bestCase = growth * Suitability(heat, neighbors) - maintenance + localLimit;
             if (bestCase > 0) viable++;
-            else if (growth * Suitability(0, neighbors) - maintenance + maximumUptake > 0) heatBlocked++;
+            else if (growth * Suitability(0, neighbors) - maintenance + localLimit > 0) heatBlocked++;
         }
         // Positive only means possible with full root supply; it is not a prediction of establishment.
         return [

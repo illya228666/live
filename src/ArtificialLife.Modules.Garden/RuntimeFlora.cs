@@ -9,7 +9,7 @@ public sealed class RuntimeFlora : IRuntimeModule
     private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants;
     private bool heritableDispersal, useInheritedCap;
-    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds;
+    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, moistureStrength;
 
     public void Register(ModuleBuilder builder)
     {
@@ -19,6 +19,9 @@ public sealed class RuntimeFlora : IRuntimeModule
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
+        moistureStrength = builder.Settings.Number("moistureUptakeStrength", 0);
+        if (!double.IsFinite(moistureStrength) || moistureStrength < 0 || moistureStrength > 0.25)
+            throw new InvalidDataException("Moisture uptake strength must be in [0, 0.25].");
         if (maximumPlants < 1 || !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
             !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
             !double.IsFinite(seedIntervalSeconds) || seedIntervalSeconds <= 0)
@@ -46,7 +49,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         });
         if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
         if (builder.Settings.Boolean("habitatDiagnostics"))
-            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond));
+            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond, moistureStrength));
     }
 
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
@@ -66,10 +69,14 @@ public sealed class RuntimeFlora : IRuntimeModule
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
-        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth, int SoilCell, double Demand)>(plants.Length);
+        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth, int SoilCell, double Demand, double Moisture)>(plants.Length);
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
+        // Observe the last available weather field. No tied scheduler order or required weather module.
+        var moisture = soil is not null && moistureStrength > 0 ? FloraMoisture.Create(world.Entities
+            .Where(e => e.Components.ContainsKey(FloraMoisture.Ground))
+            .Select(e => (e.Position, e.Require(FloraMoisture.Ground).Read<double>("wetness")))) : null;
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
@@ -84,12 +91,14 @@ public sealed class RuntimeFlora : IRuntimeModule
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
-            double demand = soil is null ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
+            double localMoisture = moisture?.At(plant.Position) ?? 0.5;
+            double potential = (soil?.UptakeLimit ?? 0) * FloraMoisture.UptakeFactor(localMoisture, moistureStrength);
+            double demand = soil is null ? 0 : Math.Min(potential, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
             soil?.Claim(cell, demand);
-            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand));
+            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand, localMoisture));
         }
 
-        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand) in growth)
+        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand, localMoisture) in growth)
         {
             double uptake = soil?.Uptake(cell, demand) ?? 0;
             double biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
@@ -106,6 +115,10 @@ public sealed class RuntimeFlora : IRuntimeModule
             data.Write("netGrowthPerSecond", netGrowth + uptake / dt);
             if (plant.Components.TryGetValue(RuntimeSoil.Root, out var root))
                 root.Write("uptakePerSecond", uptake / dt);
+            if (moisture is not null)
+                data.Write("wetRootUptake", uptake / dt * Math.Max(0, 2 * localMoisture - 1));
+            else if (data.Read<double>("wetRootUptake") != 0)
+                data.Write("wetRootUptake", 0.0);
             survivors.Add((plant, biomass));
         }
         soil?.Commit();
