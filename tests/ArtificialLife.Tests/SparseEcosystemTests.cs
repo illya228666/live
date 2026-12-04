@@ -153,6 +153,32 @@ public sealed class SparseEcosystemTests
 
     private static double Mass(RuntimeEntity plant) => plant.Require("flora.plant").Read<double>("biomass");
 
+    [Fact]
+    public void SeedlingNeedsLessMaintenanceThanAnAdultButCannotSurvivePermanentDrought()
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        using var weather = new RuntimeWaterCycle();
+        weather.Migrate(world, null);
+        var water = world.State("water-cycle");
+        foreach (var ground in world.Entities.Where(e => e.Components.ContainsKey("water-cycle.ground")))
+            ground.Require("water-cycle.ground").Write("wetness", 0.0);
+        water.Write("vapor", water.Read<double>("totalWater"));
+        var seedling = Plant(world, new(8, 8), .15);
+        var adult = Plant(world, new(90, 90), .9);
+        var soil = world.State("soil");
+        soil.Write("mineral", Enumerable.Repeat(1.0, 256).ToArray());
+        soil.Write("organic", new double[256]);
+        soil.Write("uptakePerSecond", .016);
+        var update = Grow(new { resourceGrowth = true, canopyShadeStrength = .9 });
+
+        update(world);
+        Assert.InRange(Mass(seedling), .146, .149);
+        Assert.True(.9 - Mass(adult) > 2 * (.15 - Mass(seedling)));
+        for (int i = 0; i < 300; i++) update(world);
+        Assert.DoesNotContain(seedling, world.Entities);
+        Assert.Equal(0, water.Read<double>("transpired"));
+    }
+
     [Theory]
     [InlineData("water")]
     [InlineData("minerals")]

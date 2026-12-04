@@ -13,8 +13,11 @@ internal readonly record struct PlantResourceBudget(double Mass, double Potentia
         double heat = Math.Clamp((celsius - 24) / 30, 0, 1);
         double thermal = Math.Clamp(1 - Math.Max(0, celsius - 24) / 34 - Math.Max(0, 12 - celsius) / 16, 0, 1);
         double potential = maxGrowth * dt;
+        // The configured rate is for a full-sized plant. The basal floor still makes
+        // permanent starvation fatal, but a seedling need not support an adult canopy.
+        double respiration = maintenance * (.20 + .80 * mass);
         return new(mass, potential, potential * lightShare, potential * thermal,
-            maintenance * dt * (1 + .48 * heat), (.00015 + .00017 * mass) * dt * (1 + heat));
+            respiration * dt * (1 + .48 * heat), (.00015 + .00017 * mass) * dt * (1 + heat));
     }
 
     internal double WaterDemand(double reserve, double dt)
