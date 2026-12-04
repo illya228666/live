@@ -239,7 +239,7 @@ public static class WorldCommands
             var importer = new RuntimePackageImporter(catalogRoot);
             foreach (var package in saved.Modules) importer.Import([Path.Combine(saved.Options.PackageRoot, package.Id, package.Version)]);
             var imported = importer.Import(Read<string[]>(a["--sources-file"]));
-                var stagingOptions = saved.Options with { PackageRoot = catalogRoot };
+            var stagingOptions = saved.Options with { PackageRoot = catalogRoot };
             // Restore directly into the merged immutable catalogue, using the same runtime implementation.
             using var candidate = RuntimeSessionFactory.Create(stagingOptions, ValidationController(saved.Options, a.GetValueOrDefault("--policy")), observationKeys: saved.ObservationKeys, actionKeys: saved.ActionKeys, restoredWorld: saved.World, restoredModules: saved.Modules);
             candidate.RestoreState(saved.World, saved.Revision, saved.ObservationKeys, saved.ActionKeys, saved.LastReward);
@@ -249,14 +249,14 @@ public static class WorldCommands
             for (int i = 0; i < 1000; i++) candidate.AdvanceWorld();
             string checkpoint = WorldCheckpoint.Save(Path.Combine(output, "checkpoint"), candidate);
             using var reopened = WorldCheckpoint.Open(checkpoint, ValidationController(saved.Options, a.GetValueOrDefault("--policy")));
-            if (candidate.Snapshot() != reopened.Snapshot()) throw new InvalidDataException("Validation restore mismatch.");
+            WorldValidation.EnsureEquivalent(candidate.Snapshot(), reopened.Snapshot(), "restore");
             string observation = Path.Combine(output, "observation.json");
             WriteObservation(observation, candidate, null, [], 0, 0);
             // Visual resources are verified and loaded by the independent Viewer.
             var catalog = new PackageCatalog(catalogRoot);
             string fingerprint = string.Join(";", refs.OrderBy(p => p.Id).Select(p => p.Id + "@" + p.Version + ":" + PackageCatalog.ManifestHash(catalog.DirectoryFor(p))));
             candidate.AdvanceWorld(); reopened.AdvanceWorld();
-            if (candidate.Snapshot() != reopened.Snapshot()) throw new InvalidDataException("Validation continuation mismatch.");
+            WorldValidation.EnsureEquivalent(candidate.Snapshot(), reopened.Snapshot(), "continuation");
             WorldCheckpoint.Atomic(Path.Combine(output, "validated.json"), new Validation(catalogRoot, refs, fingerprint, observation, string.Join(";", saved.Modules.Select(p => p.Id + "@" + p.Version + ":" + p.LogicHash)), saved.Revision, a["--checkpoint"]));
             return 0;
         }
