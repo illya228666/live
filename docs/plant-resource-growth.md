@@ -7,3 +7,16 @@ Roots claim from cells they reach; overlapping plants share each cell proportion
 **What limits growth** reports the tightest budget rather than terrain suitability alone. **Growth and losses** shows measured tissue changes from plant physiology; subsequent grazing is a separate process. The former habitat diagnostic assumed additive mineral growth and is not published while the integrated model is active.
 
 Validate paired dry/wet sites, thermal and mineral limits, water and plant mineral ledgers, a checkpoint continuation, and a short comparison of the existing world before deploying. A successful short run says these rules and balances work; it does not prove that a persistent colony or front has already emerged.
+
+## Periodic transport, bounded organisms
+
+When a field transfers material between adjacent cells, the first and last column
+and the first and last row are neighbors. Mineral diffusion is currently the only
+direct cell-to-cell transport. Its periodic seams conserve stock, count in
+`soil:mineralTransferred`, and do not increment the historical
+`soil:mineralExported` counter. Migration does not restore material lost before
+the change. The water cycle already exchanges water through a shared vapor
+reservoir, and temperature is computed from emitters rather than transported
+between cells. Neither behavior changes. Entity positions, movement, root reach,
+sensing and dispersal still use ordinary bounded coordinates. Future field
+transport should use periodic neighbors without changing entity geometry.

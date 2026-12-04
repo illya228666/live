@@ -86,32 +86,27 @@ public sealed class RuntimeSoil : IRuntimeModule
         // Split at most half the stock across four edges, even after a very long step.
         double weight = (1 - Math.Exp(-2 * mineralExchangePerSecond * elapsed)) / 8;
         var next = new double[stock.Length];
-        double exported = 0, transferred = 0;
+        double transferred = 0;
         for (int y = 0; y < Width; y++)
         for (int x = 0; x < Width; x++)
         {
-            int cell = y * Width + x;
+            int row = y * Width, cell = row + x;
+            // Periodic neighbors apply only to field transport, never to entity positions.
+            int west = row + (x + Width - 1) % Width;
+            int east = row + (x + 1) % Width;
+            int north = ((y + Width - 1) % Width) * Width + x;
+            int south = ((y + 1) % Width) * Width + x;
             double share = stock[cell] * weight;
             next[cell] += stock[cell] * (1 - 4 * weight);
-            if (x > 0) next[cell - 1] += share;
-            else exported += share;
-            if (y > 0) next[cell - Width] += share;
-            else exported += share;
-            if (x < Width - 1)
-            {
-                next[cell + 1] += share;
-                transferred += Math.Abs(stock[cell] - stock[cell + 1]) * weight;
-            }
-            else exported += share;
-            if (y < Width - 1)
-            {
-                next[cell + Width] += share;
-                transferred += Math.Abs(stock[cell] - stock[cell + Width]) * weight;
-            }
-            else exported += share;
+            next[west] += share;
+            next[east] += share;
+            next[north] += share;
+            next[south] += share;
+            transferred += (Math.Abs(stock[cell] - stock[east]) +
+                Math.Abs(stock[cell] - stock[south])) * weight;
         }
-        state.Write("mineralExported", state.Read<double>("mineralExported") + exported);
-        // Count the absolute net exchange across each internal edge once.
+        // Keep historical mineralExported for the ledger; periodic edges add no export.
+        // Count each undirected edge once, including the two seams.
         state.Write("mineralTransferred", state.Read<double>("mineralTransferred") + transferred);
         return next;
     }

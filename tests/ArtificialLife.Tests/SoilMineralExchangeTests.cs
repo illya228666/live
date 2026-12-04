@@ -13,7 +13,7 @@ public sealed class SoilMineralExchangeTests
     [InlineData(0.0, 1)]
     [InlineData(0.012, 1)]
     [InlineData(0.012, 1_000_000)]
-    public void StockFlowsToOrthogonalNeighborsFromOneSnapshotAndExportsAtOpenBoundaries(double? rate, double timeStep)
+    public void StockFlowsToOrthogonalNeighborsFromOneSnapshotAndWrapsBothAxes(double? rate, double timeStep)
     {
         using var packages = new GardenTests.GardenPackages();
         var manifest = PublishCandidate(packages.Options.PackageRoot, rate);
@@ -27,14 +27,17 @@ public sealed class SoilMineralExchangeTests
         var state = world.State("soil");
         double[] stock = state.Read<double[]>("mineral");
         const int center = 8 * 16 + 8;
+        const int corner = 15 * 16 + 15;
+        stock[corner] = 4;
         stock[0] = 8;
         stock[center] = 8;
         var organic = state.Read<double[]>("organic");
         organic[center] = 2;
         state.Write("organic", organic);
         state.Write("mineral", stock);
-        state.Write("mineralized", 16.0);
-        state.Write("organicAdded", 18.0);
+        state.Write("mineralized", 23.0);
+        state.Write("mineralExported", 3.0); // Losses recorded before the upgrade.
+        state.Write("organicAdded", 25.0);
 
         Assert.Single(builder.Systems).Update(world);
         var next = state.Read<double[]>("mineral");
@@ -43,23 +46,28 @@ public sealed class SoilMineralExchangeTests
         double cornerShare = 8 * weight;
         double centerShare = (8 + converted) * weight;
         Assert.Equal(2 - converted, state.Read<double[]>("organic")[center], 12);
-        Assert.Equal(16 + converted, state.Read<double>("mineralized"), 12);
+        Assert.Equal(23 + converted, state.Read<double>("mineralized"), 12);
         Assert.Equal(8 - 4 * cornerShare, next[0], 12);
         Assert.Equal(8 + converted - 4 * centerShare, next[center], 12);
+        Assert.Equal(4 - 2 * cornerShare, next[corner], 12);
         Assert.Equal(cornerShare, next[1], 12);
+        Assert.Equal(1.5 * cornerShare, next[15], 12);
+        Assert.Equal(1.5 * cornerShare, next[15 * 16], 12);
+        Assert.Equal(0.5 * cornerShare, next[corner - 1], 12);
+        Assert.Equal(0.5 * cornerShare, next[corner - 16], 12);
         Assert.Equal(cornerShare, next[16], 12);
         foreach (int cell in new[] { center - 1, center + 1, center - 16, center + 16 })
             Assert.Equal(centerShare, next[cell], 12);
         Assert.Equal(0, next[2]);
         Assert.Equal(0, next[17]);
-        Assert.Equal(2 * cornerShare, state.Read<double>("mineralExported"), 12);
-        Assert.Equal(2 * cornerShare + 4 * centerShare, state.Read<double>("mineralTransferred"), 12);
+        Assert.Equal(3, state.Read<double>("mineralExported"), 12);
+        Assert.Equal(6 * cornerShare + 4 * centerShare, state.Read<double>("mineralTransferred"), 12);
         Assert.All(next, mass => Assert.True(mass >= 0));
-        Assert.Equal(16 + converted, next.Sum() + state.Read<double>("mineralExported"), 12);
+        Assert.Equal(23 + converted, next.Sum() + state.Read<double>("mineralExported"), 12);
     }
 
     [Fact]
-    public void SoilUpgradePreservesOldStocksAndRestoresTheOpenBalanceExactly()
+    public void SoilUpgradePreservesOldStocksAndContinuesWithoutLosingMinerals()
     {
         using var packages = new GardenTests.GardenPackages();
         var options = packages.Options;
@@ -71,7 +79,7 @@ public sealed class SoilMineralExchangeTests
         var before = legacy.Snapshot();
         Assert.True(legacy.CaptureMetrics()["soil:mineralStock"] > 0);
 
-        string checkpoint = Path.Combine(Path.GetTempPath(), "live-soil-open-" + Guid.NewGuid().ToString("N"));
+        string checkpoint = Path.Combine(Path.GetTempPath(), "live-soil-wrap-" + Guid.NewGuid().ToString("N"));
         try
         {
             string generation = WorldCheckpoint.Save(checkpoint, legacy);
@@ -79,7 +87,7 @@ public sealed class SoilMineralExchangeTests
                 Path.Combine(options.PackageRoot, "soil", candidate.Version)
             ]);
             using var world = WorldCheckpoint.Open(checkpoint);
-            var upgraded = world.Activate(new("open", [new("soil", candidate.Version)]));
+            var upgraded = world.Activate(new("periodic", [new("soil", candidate.Version)]));
             Assert.True(upgraded.Accepted, upgraded.Message);
             var after = world.Snapshot();
             Assert.Equal(before.Age, after.Age);
@@ -90,7 +98,7 @@ public sealed class SoilMineralExchangeTests
 
             var metrics = world.CaptureMetrics();
             Assert.True(metrics["soil:mineralTransferred"] > 0);
-            Assert.True(metrics["soil:mineralExported"] > 0);
+            Assert.Equal(0, metrics["soil:mineralExported"]);
             Assert.Equal(metrics["soil:mineralized"], metrics["soil:mineralStock"] + metrics["soil:mineralExported"] + metrics["soil:rootUptake"], 10);
             Assert.Equal(metrics["soil:organicAdded"], metrics["soil:organicStock"] + metrics["soil:mineralized"], 10);
             GardenTests.AssertExactContinuation(world);
