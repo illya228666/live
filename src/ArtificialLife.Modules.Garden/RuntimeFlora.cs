@@ -53,8 +53,13 @@ public sealed class RuntimeFlora : IRuntimeModule
         });
         if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
         if (builder.Settings.Boolean("habitatDiagnostics"))
-            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond,
-                seedSpacing, frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius)));
+            builder.Metrics.Add(frame =>
+            {
+                var state = frame.ModuleState["flora"];
+                int cap = useInheritedCap ? state.Read(InheritedCap, maximumPlants) : maximumPlants;
+                return FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond, seedSpacing,
+                    state.Read("activeCrowdingRadius", crowdingRadius), heritableDispersal, cap);
+            });
         if (competitionRampSeconds > 0) builder.Metrics.Add(frame => [
             KeyValuePair.Create("activeCrowdingRadius", frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius))
         ]);
@@ -65,12 +70,18 @@ public sealed class RuntimeFlora : IRuntimeModule
         var state = world.State("flora");
         if (previous is not null && competitionRampSeconds > 0)
         {
-            // Begin at the actual current radius, including on an upgrade mid-transition.
-            double oldTarget = new RuntimeSettings(previous.Settings).Number("crowdingRadius", FloraHabitat.CrowdingRadius);
-            double from = state.Read("activeCrowdingRadius", oldTarget);
-            state.Write("crowdingRampStartAge", world.Age);
-            state.Write("crowdingRampFrom", from);
-            state.Write("activeCrowdingRadius", from);
+            var prior = new RuntimeSettings(previous.Settings);
+            double oldTarget = prior.Number("crowdingRadius", FloraHabitat.CrowdingRadius);
+            double oldDuration = prior.Number("competitionRampSeconds", 0);
+            if (oldTarget != crowdingRadius || oldDuration != competitionRampSeconds)
+            {
+                // Begin at the actual current radius, including an upgrade mid-transition.
+                // A code/diagnostic upgrade with unchanged rules must not restart that transition.
+                double from = state.Read("activeCrowdingRadius", oldTarget);
+                state.Write("crowdingRampStartAge", world.Age);
+                state.Write("crowdingRampFrom", from);
+                state.Write("activeCrowdingRadius", from);
+            }
         }
         else
         {

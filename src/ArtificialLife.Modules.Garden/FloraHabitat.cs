@@ -18,7 +18,8 @@ internal static class FloraHabitat
     }
 
     internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance,
-        double seedSpacing = Spacing, double crowdingRadius = CrowdingRadius)
+        double seedSpacing = Spacing, double crowdingRadius = CrowdingRadius,
+        bool heritable = false, int maximumPlants = int.MaxValue)
     {
         var plants = frame.Entities.Where(e => e.Components.ContainsKey(RuntimeFlora.Plant)).ToArray();
         var masses = plants.Select(e => e.Components[RuntimeFlora.Plant].Read<double>("biomass")).ToArray();
@@ -27,7 +28,9 @@ internal static class FloraHabitat
                 Radius: e.Components["temperature.emitter"].Read<double>("radius"))).ToArray();
         double maximumUptake = frame.ModuleState.TryGetValue(RuntimeSoil.Id, out var soil)
             ? soil.Read<double>("uptakePerSecond") : 0;
-        int open = 0, viable = 0, heatBlocked = 0;
+        var recruitment = new FloraRecruitment(plants, heritable, maximumPlants);
+        int open = 0, viable = 0, heatBlocked = 0, matureReach = 0, readyReach = 0, viableAndReady = 0;
+        double minimumCooling = double.PositiveInfinity;
         for (int iy = 0; iy < Side; iy++)
         for (int ix = 0; ix < Side; ix++)
         {
@@ -45,13 +48,31 @@ internal static class FloraHabitat
             open++;
             double heat = 0;
             foreach (var source in emitters) heat += HeatAt(at, source.Position, source.Strength, source.Radius);
+            var (reachable, ready) = recruitment.ReachAt(at);
+            if (reachable) matureReach++;
+            if (ready) readyReach++;
             double bestCase = growth * Suitability(heat, neighbors) - maintenance + maximumUptake;
-            if (bestCase > 0) viable++;
-            else if (growth * Suitability(0, neighbors) - maintenance + maximumUptake > 0) heatBlocked++;
+            if (bestCase > 0)
+            {
+                viable++;
+                if (ready) viableAndReady++;
+            }
+            else if (growth * Suitability(0, neighbors) - maintenance + maximumUptake > 0)
+            {
+                heatBlocked++;
+                double threshold = 32 * (1 - (maintenance - maximumUptake) * (1 + neighbors * 0.3) / growth);
+                minimumCooling = Math.Min(minimumCooling, Math.Max(0, heat - threshold));
+            }
         }
         // Positive only means possible with full root supply; it is not a prediction of establishment.
         return [
-            KeyValuePair.Create("seedMaturePlants", (double)masses.Count(m => m >= MatureMass)),
+            KeyValuePair.Create("seedMaturePlants", (double)recruitment.MatureParents),
+            KeyValuePair.Create("seedReadyParents", (double)recruitment.ReadyParents),
+            KeyValuePair.Create("seedCapacityLimited", (double)recruitment.CapacityLimited),
+            KeyValuePair.Create("seedOpenReachMature", (double)matureReach),
+            KeyValuePair.Create("seedOpenReachReady", (double)readyReach),
+            KeyValuePair.Create("seedViableReachReady", (double)viableAndReady),
+            KeyValuePair.Create("minCoolingForHeatBlockedSite", double.IsFinite(minimumCooling) ? minimumCooling : 0),
             KeyValuePair.Create("maxPlantBiomass", masses.DefaultIfEmpty().Max()),
             KeyValuePair.Create("habitatSamples", (double)(Side * Side)),
             KeyValuePair.Create("openHabitatSamples", (double)open),
