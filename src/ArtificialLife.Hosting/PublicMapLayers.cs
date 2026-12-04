@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using ArtificialLife.Core;
 using ArtificialLife.Observation;
 
@@ -8,8 +9,9 @@ namespace ArtificialLife.Hosting;
 /// browser; the browser doesn't know module IDs, component names or field equations.</summary>
 public static class PublicMapLayers
 {
+    private const string Plant = "flora.plant";
     private static readonly Func<RuntimeFrame, PublicMapLayer?>[] Sources =
-        [Minerals, Moisture, Pollination, Temperature, Cargo];
+        [Minerals, Moisture, Pollination, Temperature, Cargo, Vegetation, Shade];
 
     public static PublicMapLayer[] Project(RuntimeFrame frame) =>
         Sources.Select(source => source(frame)).OfType<PublicMapLayer>().ToArray();
@@ -114,6 +116,63 @@ public static class PublicMapLayers
         }
         return new("cargo", "Биоматериал", "Бирюзовый: груз мотылька. Янтарный: органика, которую кабан несёт обратно в почву.",
             "ед. массы", "#6ef3db", 0, .6, Markers: [.. markers]);
+    }
+
+    private static PublicMapLayer? Vegetation(RuntimeFrame frame)
+    {
+        if (!frame.ModuleState.ContainsKey("flora")) return null;
+        const int side = 16;
+        double cellWidth = frame.Width / side, cellHeight = frame.Height / side;
+        double conversion = 100 / (cellWidth * cellHeight);
+        if (!double.IsFinite(conversion) || conversion <= 0) return null;
+        var values = new double[side * side];
+        foreach (var entity in frame.Entities)
+        {
+            if (!entity.Components.TryGetValue(Plant, out var plant) ||
+                !TryReadNumber(plant, "biomass", out var biomass) || biomass <= 0 ||
+                !double.IsFinite(entity.Position.X) || !double.IsFinite(entity.Position.Y) ||
+                entity.Position.X < 0 || entity.Position.X > frame.Width ||
+                entity.Position.Y < 0 || entity.Position.Y > frame.Height)
+                continue;
+            int x = Math.Min(side - 1, (int)(entity.Position.X / cellWidth));
+            int y = Math.Min(side - 1, (int)(entity.Position.Y / cellHeight));
+            values[y * side + x] += biomass;
+        }
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] *= conversion;
+            if (!double.IsFinite(values[i])) return null;
+        }
+        return new("vegetation", "Растительность",
+            "Плотность живой растительной массы. Яркие ячейки показывают, где она скапливается; шкала постоянна, даже если карта меняет размер.",
+            "ед. массы на 100 кв. ед.", "#55f29f", 0, 6, new(side, side, values));
+    }
+
+    private static PublicMapLayer? Shade(RuntimeFrame frame)
+    {
+        if (!frame.ModuleState.TryGetValue("flora", out var flora) ||
+            !flora.Values.TryGetValue("canopyEnabled", out var enabled) || enabled.ValueKind != JsonValueKind.True)
+            return null;
+        var markers = new List<PublicMapMarker>();
+        foreach (var entity in frame.Entities)
+        {
+            if (!entity.Components.TryGetValue(Plant, out var plant) ||
+                !TryReadNumber(plant, "lightShare", out var share) || share is < 0 or >= 1)
+                continue;
+            double loss = 100 * (1 - share);
+            string color = loss >= 50 ? "#ff855c" : "#ffd46a";
+            markers.Add(Marker(entity, loss, color));
+        }
+        return new("canopy-shade", "Затенение",
+            "Потеря света у растений от соседей. Крупнее кольцо — сильнее затенение; оранжевые кольца означают потерю от 50%. Пустые участки не измеряются.",
+            "%", "#ffd46a", 0, 100, Markers: [.. markers]);
+    }
+
+    private static bool TryReadNumber(ComponentSnapshot component, string key, out double result)
+    {
+        result = 0;
+        return component.Values.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetDouble(out result) && double.IsFinite(result);
     }
 
     private static PublicMapMarker Marker(EntitySnapshot entity, double value, string color, double opacity = 1) =>

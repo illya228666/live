@@ -152,6 +152,55 @@ public sealed class SparseEcosystemTests
 
     private static double Mass(RuntimeEntity plant) => plant.Require("flora.plant").Read<double>("biomass");
 
+    [Fact]
+    public void MatureCrownsShadeTheirLocalNeighborsButDoNotShadeThemselves()
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        var small = Plant(world, new(7.5, 15), .22);
+        var adult = Plant(world, new(8.5, 15), .88);
+        var outside = Plant(world, new(20, 15), .22);
+        var control = world.Copy();
+        var reorder = world.Copy();
+        reorder.Entities.Reverse();
+        Grow(new { crowdingRadius = 8.0 })(control);
+        var grow = Grow(new { crowdingRadius = 8.0, canopyShadeStrength = .9 });
+        grow(world);
+        grow(reorder);
+
+        double Share(RuntimeEntity plant) => plant.Require("flora.plant").Read<double>("lightShare");
+        Assert.True(Share(small) < Share(adult));
+        Assert.True(Mass(small) < Mass(control.Entities.Single(x => x.Id == small.Id)));
+        Assert.Equal(1, Share(outside));
+        Assert.Equal(Mass(control.Entities.Single(x => x.Id == outside.Id)), Mass(outside));
+        foreach (var plant in world.Entities)
+        {
+            var other = reorder.Entities.Single(x => x.Id == plant.Id);
+            Assert.Equal(Share(plant), Share(other));
+            Assert.Equal(Mass(plant), Mass(other));
+        }
+    }
+
+    [Fact]
+    public void CanopyUpgradeKeepsIdentityAndRestoresDuringTransition()
+    {
+        using var packages = new GardenTests.GardenPackages(floraSettings: new
+        {
+            canopyShadeStrength = .9, canopyRampSeconds = 12.0, habitatDiagnostics = true
+        });
+        using var session = new RuntimeSession(packages.Options);
+        Assert.True(session.Activate(new("legacy", [new("flora", "1.0.0")])).Accepted);
+        session.AdvanceWorld();
+        var prior = session.Snapshot();
+        var result = session.Activate(new("canopy", [new("flora", GardenTests.FloraVersion)]));
+        Assert.True(result.Accepted, result.Message);
+        var next = session.Snapshot();
+        Assert.Equal(prior.Age, next.Age);
+        Assert.Equal(prior.Entities.Select(x => (x.Id, x.Position)), next.Entities.Select(x => (x.Id, x.Position)));
+        Assert.Equal(prior.Time, next.ModuleState["flora"].Read<double>("canopyStartedAt"));
+        session.AdvanceWorld();
+        GardenTests.AssertExactContinuation(session);
+    }
+
     private static RuntimeEntity Plant(RuntimeWorld world, Position at, double mass, double seedIn = 100)
     {
         var plant = world.CreateEntity(at);

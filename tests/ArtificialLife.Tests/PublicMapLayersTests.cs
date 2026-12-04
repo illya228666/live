@@ -53,6 +53,46 @@ public sealed class PublicMapLayersTests
         Assert.DoesNotContain(PublicMapLayers.Project(scene with { ModuleState = new Dictionary<string, ComponentSnapshot>() }), x => x.Id == "pollination");
     }
 
+    [Fact]
+    public void VegetationMapsBiomassPerFixedWorldAreaIncludingBoundaryPlants()
+    {
+        var scene = Frame([Entity(1, 2, 1, "flora.plant", Data("biomass", .5)),
+            Entity(2, 8, 3, "flora.plant", Data("biomass", .25)),
+            Entity(3, 160, 160, "flora.plant", Data("biomass", .125)),
+            Entity(4, 15, 5, "food.apple", Data("biomass", 1.0))],
+            new() { ["flora"] = ComponentSnapshot.Capture(new ComponentData()) }) with { Width = 160, Height = 160 };
+        var layer = PublicMapLayers.Project(scene).Single(x => x.Id == "vegetation");
+        var grid = layer.Grid!;
+        Assert.Equal(16, grid.Columns);
+        Assert.Equal(.75, grid.Values[0]);
+        Assert.Equal(.125, grid.Values[^1]);
+        Assert.Equal(0d, grid.Values[1]);
+        var larger = PublicMapLayers.Project(scene with { Width = 320, Height = 320 }).Single(x => x.Id == "vegetation");
+        Assert.Equal(.1875, larger.Grid!.Values[0]);
+        Assert.Equal(layer.Maximum, larger.Maximum);
+    }
+
+    [Fact]
+    public void ShadeHighlightsActualLightLossOnlyOnMeasuredPlants()
+    {
+        var scene = Frame([Entity(1, 5, 5, "flora.plant", Data("lightShare", .25)),
+            Entity(2, 6, 5, "flora.plant", Data("lightShare", 1.0)),
+            Entity(3, 7, 5, "flora.plant", Data("biomass", .25)),
+            Entity(4, 8, 5, "flora.plant", Data("lightShare", 1.25)),
+            Entity(5, 9, 5, "flora.plant", Data("lightShare", 0.0)),
+            Entity(6, 10, 5, "flora.plant", Data("lightShare", .875)),
+            Entity(7, 11, 5, "flora.plant", Data("lightShare", "invalid"))],
+            new() { ["flora"] = ComponentSnapshot.Capture(Data("canopyEnabled", true)) });
+        var layer = PublicMapLayers.Project(scene).Single(x => x.Id == "canopy-shade");
+        Assert.Null(layer.Grid);
+        Assert.Equal(new[] { "1", "5", "6" }, layer.Markers!.Select(m => m.EntityId));
+        Assert.Equal(new[] { 75d, 100d, 12.5d }, layer.Markers!.Select(m => m.Value));
+        Assert.NotEqual(layer.Markers![0].Color, layer.Markers[2].Color);
+        Assert.Empty(PublicMapLayers.Project(scene with { Entities = [] }).Single(x => x.Id == "canopy-shade").Markers!);
+        Assert.DoesNotContain(PublicMapLayers.Project(scene with { ModuleState = new Dictionary<string, ComponentSnapshot>
+            { ["flora"] = ComponentSnapshot.Capture(new ComponentData()) } }), x => x.Id == "canopy-shade");
+    }
+
     private static RuntimeFrame Frame(EntitySnapshot[] entities, Dictionary<string, ComponentSnapshot> states) =>
         new(20, 20, 1, 1, 0, null!, entities, states);
     private static EntitySnapshot Entity(long id, double x, double y, string key, ComponentData component) =>

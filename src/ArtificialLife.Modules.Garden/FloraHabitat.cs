@@ -9,7 +9,12 @@ internal static class FloraHabitat
     private const int Side = 32;
 
     internal static double Suitability(double heat, int neighbors) =>
-        Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3);
+        ThermalShare(heat) / (1 + neighbors * 0.3);
+
+    internal static double ThermalShare(double heat) => Math.Clamp(1 - heat / 32, 0.05, 1);
+
+    internal static double LightShare(int neighbors, double shade, double strength, double blend) =>
+        1 / (1 + (1 - blend) * neighbors * 0.3 + blend * strength * shade);
 
     internal static double HeatAt(Position at, Position source, double strength, double radius)
     {
@@ -19,7 +24,7 @@ internal static class FloraHabitat
 
     internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance,
         double seedSpacing = Spacing, double crowdingRadius = CrowdingRadius,
-        bool heritable = false, int maximumPlants = int.MaxValue)
+        bool heritable = false, int maximumPlants = int.MaxValue, double shadeStrength = 0, double canopyBlend = 0)
     {
         var plants = frame.Entities.Where(e => e.Components.ContainsKey(RuntimeFlora.Plant)).ToArray();
         var masses = plants.Select(e => e.Components[RuntimeFlora.Plant].Read<double>("biomass")).ToArray();
@@ -29,38 +34,34 @@ internal static class FloraHabitat
         double maximumUptake = frame.ModuleState.TryGetValue(RuntimeSoil.Id, out var soil)
             ? soil.Read<double>("uptakePerSecond") : 0;
         var recruitment = new FloraRecruitment(plants, heritable, maximumPlants);
+        var neighborhood = new FloraNeighborhood(Math.Max(seedSpacing, crowdingRadius));
+        foreach (var plant in plants.OrderBy(p => p.Id))
+            neighborhood.Add(plant.Id, plant.Position, plant.Components[RuntimeFlora.Plant].Read<double>("biomass"));
         int open = 0, viable = 0, heatBlocked = 0, matureReach = 0, readyReach = 0, viableAndReady = 0;
         double minimumCooling = double.PositiveInfinity;
         for (int iy = 0; iy < Side; iy++)
         for (int ix = 0; ix < Side; ix++)
         {
             var at = new Position(frame.Width * (ix + 0.5) / Side, frame.Height * (iy + 0.5) / Side);
-            int neighbors = 0;
-            bool occupied = false;
-            foreach (var plant in plants)
-            {
-                double dx = plant.Position.X - at.X, dy = plant.Position.Y - at.Y;
-                double distanceSquared = dx * dx + dy * dy;
-                if (distanceSquared < seedSpacing * seedSpacing) { occupied = true; break; }
-                if (distanceSquared < crowdingRadius * crowdingRadius) neighbors++;
-            }
-            if (occupied) continue;
+            if (neighborhood.Occupied(at, seedSpacing)) continue;
+            var (neighbors, shade) = neighborhood.Competition(at, 0, crowdingRadius);
+            double light = LightShare(neighbors, shade, shadeStrength, canopyBlend);
             open++;
             double heat = 0;
             foreach (var source in emitters) heat += HeatAt(at, source.Position, source.Strength, source.Radius);
             var (reachable, ready) = recruitment.ReachAt(at);
             if (reachable) matureReach++;
             if (ready) readyReach++;
-            double bestCase = growth * Suitability(heat, neighbors) - maintenance + maximumUptake;
+            double bestCase = growth * (canopyBlend == 0 ? Suitability(heat, neighbors) : ThermalShare(heat) * light) - maintenance + maximumUptake;
             if (bestCase > 0)
             {
                 viable++;
                 if (ready) viableAndReady++;
             }
-            else if (growth * Suitability(0, neighbors) - maintenance + maximumUptake > 0)
+            else if (growth * light - maintenance + maximumUptake > 0)
             {
                 heatBlocked++;
-                double threshold = 32 * (1 - (maintenance - maximumUptake) * (1 + neighbors * 0.3) / growth);
+                double threshold = 32 * (1 - (maintenance - maximumUptake) / (growth * light));
                 minimumCooling = Math.Min(minimumCooling, Math.Max(0, heat - threshold));
             }
         }

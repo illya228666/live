@@ -10,7 +10,7 @@ public sealed class RuntimeFlora : IRuntimeModule
     private int maximumPlants, initialPlantCount;
     private bool heritableDispersal, useInheritedCap;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
-    private double rootRadius;
+    private double rootRadius, canopyShadeStrength, canopyRampSeconds;
 
     public void Register(ModuleBuilder builder)
     {
@@ -25,7 +25,11 @@ public sealed class RuntimeFlora : IRuntimeModule
         crowdingRadius = builder.Settings.Number("crowdingRadius", FloraHabitat.CrowdingRadius);
         seedSpacing = builder.Settings.Number("seedSpacing", FloraHabitat.Spacing);
         competitionRampSeconds = builder.Settings.Number("competitionRampSeconds", 0);
+        canopyShadeStrength = builder.Settings.Number("canopyShadeStrength", 0);
+        canopyRampSeconds = builder.Settings.Number("canopyRampSeconds", 0);
         if (!double.IsFinite(competitionRampSeconds) || competitionRampSeconds < 0 ||
+            !double.IsFinite(canopyShadeStrength) || canopyShadeStrength is < 0 or > 8 ||
+            !double.IsFinite(canopyRampSeconds) || canopyRampSeconds < 0 ||
             !double.IsFinite(crowdingRadius) || crowdingRadius <= 0 ||
             !double.IsFinite(seedSpacing) || seedSpacing <= 0)
             throw new InvalidDataException("Invalid flora spacing settings.");
@@ -61,8 +65,17 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var state = frame.ModuleState["flora"];
                 int cap = useInheritedCap ? state.Read(InheritedCap, maximumPlants) : maximumPlants;
                 return FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond, seedSpacing,
-                    state.Read("activeCrowdingRadius", crowdingRadius), heritableDispersal, cap);
+                    state.Read("activeCrowdingRadius", crowdingRadius), heritableDispersal, cap,
+                    canopyShadeStrength, CanopyBlend(frame.Time, state.Read("canopyStartedAt", double.NegativeInfinity)));
             });
+        if (canopyShadeStrength > 0) builder.Metrics.Add(frame =>
+        {
+            var shares = frame.Entities.Where(e => e.Components.ContainsKey(Plant))
+                .Select(e => e.Components[Plant].Read("lightShare", double.NaN)).Where(double.IsFinite).ToArray();
+            return [KeyValuePair.Create("canopySampledPlants", (double)shares.Length),
+                KeyValuePair.Create("meanLightShare", shares.Length == 0 ? 0 : shares.Average()),
+                KeyValuePair.Create("canopyShadedPlants", (double)shares.Count(x => x < 0.75))];
+        });
         if (competitionRampSeconds > 0) builder.Metrics.Add(frame => [
             KeyValuePair.Create("activeCrowdingRadius", frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius))
         ]);
@@ -71,6 +84,16 @@ public sealed class RuntimeFlora : IRuntimeModule
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("flora");
+        if (canopyShadeStrength > 0)
+        {
+            if (previous is not null && !state.Read<bool>("canopyEnabled")) state.Write("canopyStartedAt", world.Time);
+            state.Write("canopyEnabled", true);
+        }
+        else
+        {
+            state.Values.Remove("canopyEnabled");
+            state.Values.Remove("canopyStartedAt");
+        }
         if (previous is not null && competitionRampSeconds > 0)
         {
             var prior = new RuntimeSettings(previous.Settings);
@@ -109,7 +132,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
-        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth,
+        var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double Light, double NetGrowth,
             int SoilCell, double Demand, List<SoilClaim>? RootClaims)>(plants.Length);
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
@@ -124,6 +147,11 @@ public sealed class RuntimeFlora : IRuntimeModule
             if (state.Read("activeCrowdingRadius", crowdingRadius) != activeCrowdingRadius)
                 state.Write("activeCrowdingRadius", activeCrowdingRadius);
         }
+        var neighborhood = new FloraNeighborhood(activeCrowdingRadius);
+        // Stable summation order, even after component dictionaries are restored from a checkpoint.
+        foreach (var plant in plants.OrderBy(p => p.Id))
+            neighborhood.Add(plant.Id, plant.Position, plant.Require(Plant).Read<double>("biomass"));
+        double canopyBlend = CanopyBlend(world.Time, state.Read("canopyStartedAt", double.NegativeInfinity));
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
@@ -133,18 +161,19 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var emitter = e.Require("temperature.emitter");
                 return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
             });
-            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < activeCrowdingRadius);
-            double suitability = FloraHabitat.Suitability(heat, neighbors);
+            var (neighbors, shade) = neighborhood.Competition(plant.Position, plant.Id, activeCrowdingRadius);
+            double light = FloraHabitat.LightShare(neighbors, shade, canopyShadeStrength, canopyBlend);
+            double suitability = canopyBlend == 0 ? FloraHabitat.Suitability(heat, neighbors) : FloraHabitat.ThermalShare(heat) * light;
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
             double demand = soil is null ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
             var rootClaims = rootRadius > 0 ? soil?.ClaimRoots(plant.Position, cell, rootRadius, demand) : null;
             if (rootRadius == 0) soil?.Claim(cell, demand);
-            growth.Add((plant, initialMass, suitability, netGrowth, cell, demand, rootClaims));
+            growth.Add((plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims));
         }
 
-        foreach (var (plant, initialMass, suitability, netGrowth, cell, demand, rootClaims) in growth)
+        foreach (var (plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims) in growth)
         {
             double uptake = rootRadius > 0 ? soil?.Uptake(rootClaims) ?? 0 : soil?.Uptake(cell, demand) ?? 0;
             double biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
@@ -158,6 +187,8 @@ public sealed class RuntimeFlora : IRuntimeModule
             }
             var data = plant.Require(Plant);
             data.Write("suitability", suitability);
+            if (canopyShadeStrength > 0) data.Write("lightShare", light);
+            else data.Values.Remove("lightShare");
             data.Write("netGrowthPerSecond", netGrowth + uptake / dt);
             if (plant.Components.TryGetValue(RuntimeSoil.Root, out var root))
                 root.Write("uptakePerSecond", uptake / dt);
@@ -168,6 +199,8 @@ public sealed class RuntimeFlora : IRuntimeModule
         // All exhausted plants free their space and capacity before any seed is attempted.
         int count = survivors.Count;
         int cap = useInheritedCap ? state.Read<int>(InheritedCap, maximumPlants) : maximumPlants;
+        var seedSites = new FloraNeighborhood(seedSpacing);
+        foreach (var (plant, biomass) in survivors) seedSites.Add(plant.Id, plant.Position, biomass);
         foreach (var (plant, grownBiomass) in survivors)
         {
             var data = plant.Require(Plant);
@@ -180,11 +213,15 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var dispersal = heritableDispersal ? FloraDispersal.Read(data) : default;
                 double distance = heritableDispersal ? dispersal.Distance(sample) : 6 + sample * 8;
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
-                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= seedSpacing))
+                if (world.Contains(position) && !seedSites.Occupied(position, seedSpacing))
                 {
                     var seed = CreatePlantEntity(world, position);
                     // In this mode the new colony occupies its position before the next seed attempt.
-                    if (heritableDispersal) seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                    if (heritableDispersal)
+                    {
+                        seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                        seedSites.Add(seed.Id, position, 0);
+                    }
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
                     biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;
@@ -195,6 +232,9 @@ public sealed class RuntimeFlora : IRuntimeModule
             data.Write("seedInSeconds", Math.Max(-seedIntervalSeconds, remaining));
         }
     }
+
+    private double CanopyBlend(double time, double start) => canopyShadeStrength <= 0 ? 0 :
+        canopyRampSeconds <= 0 ? 1 : Math.Clamp((time - start) / canopyRampSeconds, 0, 1);
 
     private void SowFounders(RuntimeWorld world)
     {
