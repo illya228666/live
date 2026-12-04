@@ -8,7 +8,8 @@ public sealed class RuntimeFlora : IRuntimeModule
     public const string Plant = "flora.plant";
     private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants;
-    private bool heritableDispersal, useInheritedCap;
+    private const string WetRootUptake = "wetRootUptake";
+    private bool heritableDispersal, useInheritedCap, showWetRootUptake, hasWetRootVisual;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, moistureStrength;
 
     public void Register(ModuleBuilder builder)
@@ -19,6 +20,8 @@ public sealed class RuntimeFlora : IRuntimeModule
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
+        showWetRootUptake = builder.Settings.Boolean("showWetRootUptake");
+        hasWetRootVisual = builder.Manifest.Visuals.Any(v => v.Key == "wet-root-uptake");
         moistureStrength = builder.Settings.Number("moistureUptakeStrength", 0);
         if (!double.IsFinite(moistureStrength) || moistureStrength < 0 || moistureStrength > 0.25)
             throw new InvalidDataException("Moisture uptake strength must be in [0, 0.25].");
@@ -28,6 +31,7 @@ public sealed class RuntimeFlora : IRuntimeModule
             throw new InvalidDataException("Invalid flora settings.");
         builder.Components.Add(new(Plant, 1, (_, e) => e.Components.ContainsKey("food.apple"), (_, _, data) =>
         {
+            InitializeWetGlow(data);
             data.Write("biomass", 0.2);
             data.Write("seedInSeconds", seedIntervalSeconds);
             if (heritableDispersal) data.Write(FloraDispersal.TraitKey, 0.0);
@@ -55,6 +59,10 @@ public sealed class RuntimeFlora : IRuntimeModule
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("flora");
+        // A missing alpha binding uses the renderer's default of 1, so establish zero
+        // before any frame can be published, including the frame immediately after activation.
+        foreach (var plant in world.Entities.Where(e => e.Components.ContainsKey(Plant)))
+            InitializeWetGlow(plant.Require(Plant));
         if (!heritableDispersal) return;
         if (useInheritedCap && previous is not null)
         {
@@ -62,6 +70,11 @@ public sealed class RuntimeFlora : IRuntimeModule
             if (previousCap > 0) state.Write(InheritedCap, previousCap);
         }
         FloraDispersal.Migrate(world);
+    }
+
+    private void InitializeWetGlow(ComponentData data)
+    {
+        if (showWetRootUptake || hasWetRootVisual) data.Write(WetRootUptake, 0.0);
     }
 
     private void Update(RuntimeWorld world)
@@ -74,7 +87,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
         // Observe the last available weather field. No tied scheduler order or required weather module.
-        var moisture = soil is not null && moistureStrength > 0 ? FloraMoisture.Create(world.Entities
+        var moisture = soil is not null && (moistureStrength > 0 || showWetRootUptake) ? FloraMoisture.Create(world.Entities
             .Where(e => e.Components.ContainsKey(FloraMoisture.Ground))
             .Select(e => (e.Position, e.Require(FloraMoisture.Ground).Read<double>("wetness")))) : null;
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
@@ -115,10 +128,8 @@ public sealed class RuntimeFlora : IRuntimeModule
             data.Write("netGrowthPerSecond", netGrowth + uptake / dt);
             if (plant.Components.TryGetValue(RuntimeSoil.Root, out var root))
                 root.Write("uptakePerSecond", uptake / dt);
-            if (moisture is not null)
-                data.Write("wetRootUptake", uptake / dt * Math.Max(0, 2 * localMoisture - 1));
-            else if (data.Read<double>("wetRootUptake") != 0)
-                data.Write("wetRootUptake", 0.0);
+            if (showWetRootUptake || hasWetRootVisual)
+                data.Write(WetRootUptake, showWetRootUptake ? uptake / dt * Math.Max(0, 2 * localMoisture - 1) : 0.0);
             survivors.Add((plant, biomass));
         }
         soil?.Commit();
@@ -147,7 +158,11 @@ public sealed class RuntimeFlora : IRuntimeModule
                     seed.Require("vision.appearance").Write("type", "vision.appearance.diamond.v1");
                     seed.Require("vision.appearance").Write("diameter", 2.0);
                     // In this mode the new colony occupies its position before the next seed attempt.
-                    if (heritableDispersal) seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                    if (heritableDispersal)
+                    {
+                        seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                        InitializeWetGlow(seed.Require(Plant));
+                    }
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
                     biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;

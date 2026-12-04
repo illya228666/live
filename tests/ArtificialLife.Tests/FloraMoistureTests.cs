@@ -13,7 +13,7 @@ public sealed class FloraMoistureTests
     {
         var world = World();
         var control = world.Copy();
-        var pilotStep = Grow(.1);
+        var pilotStep = Grow(.1, showWetRootUptake: true);
         var controlStep = Grow(0);
         pilotStep(world);
         controlStep(control);
@@ -51,6 +51,56 @@ public sealed class FloraMoistureTests
         Assert.Equal(0.003, Roots(mid)[0].Require("soil.root").Read<double>("uptakePerSecond"), 12);
     }
 
+    [Fact]
+    public void GlowCanBeEnabledWithoutChangingPhysicsAndStartsDarkOnMigrationAndBirth()
+    {
+        var world = World();
+        var control = world.Copy();
+        var (module, builder) = Load(0, true);
+        module.Migrate(world, null);
+        foreach (var plant in Roots(world))
+            Assert.Equal(0.0, plant.Require("flora.plant").Read<double>("wetRootUptake", -1));
+        var newborn = world.CreateEntity(new Position(50, 20));
+        var data = newborn.Components["flora.plant"] = new();
+        Assert.Single(builder.Components).Initialize(world, newborn, data);
+        Assert.Equal(0.0, data.Read<double>("wetRootUptake", -1));
+        world.Entities.Remove(newborn);
+
+        Assert.Single(builder.Systems).Update(world);
+        Grow(0)(control);
+        Assert.Equal(control.State("soil").Read<double>("rootUptake"), world.State("soil").Read<double>("rootUptake"));
+        Assert.Equal(control.State("soil").Read<double[]>("mineral"), world.State("soil").Read<double[]>("mineral"));
+        Assert.Equal(Roots(control).Select(x => x.Require("flora.plant").Read<double>("biomass")),
+            Roots(world).Select(x => x.Require("flora.plant").Read<double>("biomass")));
+        Assert.True(Roots(world)[1].Require("flora.plant").Read<double>("wetRootUptake") > 0);
+    }
+
+    [Fact]
+    public void ImmediateHeritableSeedDoesNotGlowBeforeItsFirstUptake()
+    {
+        var world = new RuntimeWorld();
+        var parent = world.CreateEntity(new Position(50, 50));
+        var data = parent.Components["flora.plant"] = new();
+        data.Write("biomass", 1.0);
+        data.Write("seedInSeconds", 0.0);
+        var (module, builder) = Load(0, true, true);
+        module.Migrate(world, null);
+        Assert.Single(builder.Systems).Update(world);
+        var seed = world.Entities.Single(e => e.Id != parent.Id && e.Components.ContainsKey("flora.plant"));
+        Assert.Equal(0.0, seed.Require("flora.plant").Read<double>("wetRootUptake", -1));
+    }
+
+    [Fact]
+    public void PackagedButDisabledGlowRemainsExplicitlyDark()
+    {
+        var world = World();
+        var (module, builder) = Load(0, false, visualDeclared: true);
+        module.Migrate(world, null);
+        Assert.Single(builder.Systems).Update(world);
+        Assert.All(Roots(world), plant =>
+            Assert.Equal(0.0, plant.Require("flora.plant").Read<double>("wetRootUptake", -1)));
+    }
+
     private static RuntimeEntity[] Roots(RuntimeWorld w) => w.Entities.Where(e => e.Components.ContainsKey("soil.root")).ToArray();
 
     private static RuntimeWorld World()
@@ -75,16 +125,19 @@ public sealed class FloraMoistureTests
         return w;
     }
 
-    private static Action<RuntimeWorld> Grow(double moistureUptakeStrength)
+    private static Action<RuntimeWorld> Grow(double strength, bool showWetRootUptake = false) =>
+        Assert.Single(Load(strength, showWetRootUptake).Builder.Systems).Update;
+
+    private static (IRuntimeModule Module, ModuleBuilder Builder) Load(double moistureUptakeStrength, bool showWetRootUptake, bool heritableDispersal = false, bool visualDeclared = false)
     {
         const string assembly = "ArtificialLife.Modules.Garden";
         var path = Path.Combine(RuntimeDefaults.RepositoryRoot(), "src", assembly, "bin", "Release", "net10.0", assembly + ".dll");
         var type = Assembly.LoadFrom(path).GetType(assembly + ".RuntimeFlora", throwOnError: true)!;
         var pack = new ModuleManifest("flora", "test", 1, "test.dll", type.FullName!)
-        { Settings = JsonSerializer.SerializeToElement(new { moistureUptakeStrength }) };
+        { Settings = JsonSerializer.SerializeToElement(new { moistureUptakeStrength, showWetRootUptake, heritableDispersal }), Visuals = visualDeclared ? [new("wet-root-uptake", "flora.plant")] : [] };
         var module = (IRuntimeModule)Activator.CreateInstance(type)!;
         var builder = new ModuleBuilder(pack, new TypeRegistry(8), new TypeRegistry(8));
         module.Register(builder);
-        return Assert.Single(builder.Systems).Update;
+        return (module, builder);
     }
 }

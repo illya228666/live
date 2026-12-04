@@ -4,15 +4,15 @@
   "packages": [
     {
       "manifest": {
-        "id": "flora", "version": "1.4.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "flora", "version": "1.4.1", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
         "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
-        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "habitatDiagnostics": true, "moistureUptakeStrength": 0.10},
+        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "habitatDiagnostics": true, "moistureUptakeStrength": 0.10, "showWetRootUptake": true},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
           "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]},
             {"key": "wet-root-uptake", "component": "flora.plant", "layer": 53, "color": "25fff5",
-             "browser": {"primitive": "glow", "size": 6.5, "only": true},
+             "browser": {"label": "Питание корней", "primitive": "glow", "size": 6.5, "only": true},
              "bindings": [{"property": "alpha", "component": "flora.plant", "field": "wetRootUptake", "scale": 600}]}]
       },
       "files": {"assets/plant-sprite.png": "../../assets/garden/plant-sprite.png"},
