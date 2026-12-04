@@ -27,6 +27,10 @@
     {
       "id": "seedling-cohorts",
       "description": "src/ArtificialLife.Modules.SeedlingCohorts/package.json"
+    },
+    {
+      "id": "water-cycle",
+      "description": "src/ArtificialLife.Modules.WaterCycle/package.json"
     }
   ]
 }

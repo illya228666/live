@@ -247,6 +247,12 @@
           "ArtificialLife.Core": "[1.0.0, )"
         }
       },
+      "artificiallife.modules.watercycle": {
+        "type": "Project",
+        "dependencies": {
+          "ArtificialLife.Core": "[1.0.0, )"
+        }
+      },
       "artificiallife.observation.contracts": {
         "type": "Project",
         "dependencies": {
