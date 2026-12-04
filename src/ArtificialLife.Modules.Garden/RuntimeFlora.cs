@@ -91,6 +91,9 @@ public sealed class RuntimeFlora : IRuntimeModule
     {
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
+        var refugia = world.Entities.Where(e => e.Components.ContainsKey(FloraRefugia.Field) && e.Components.ContainsKey("water-cycle.ground"))
+            .Select(e => (e.Position, e.Require("water-cycle.ground").Read<double>("width") * .65,
+                e.Require(FloraRefugia.Field).Read<double>("relief"))).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
         var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double NetGrowth, int SoilCell, double Demand)>(plants.Length);
         double dt = world.Options.TimeStep;
@@ -116,6 +119,9 @@ public sealed class RuntimeFlora : IRuntimeModule
                 return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
             });
             int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < activeCrowdingRadius);
+            double shelter = refugia.Length == 0 ? 0 : FloraRefugia.EstablishmentCooling(world.Age, data);
+            if (shelter > 0)
+                heat -= (heat - FloraRefugia.HeatAfterCooling(plant.Position, heat, refugia)) * shelter;
             double suitability = FloraHabitat.Suitability(heat, neighbors);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
@@ -170,7 +176,12 @@ public sealed class RuntimeFlora : IRuntimeModule
                     seed.Require("vision.appearance").Write("type", "vision.appearance.diamond.v1");
                     seed.Require("vision.appearance").Write("diameter", 2.0);
                     // In this mode the new colony occupies its position before the next seed attempt.
-                    if (heritableDispersal) seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                    if (heritableDispersal)
+                    {
+                        seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                        if (refugia.Length > 0)
+                            seed.Require(Plant).Write(FloraRefugia.EstablishingUntil, checked(world.Age + FloraRefugia.EstablishmentSteps));
+                    }
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
                     biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;

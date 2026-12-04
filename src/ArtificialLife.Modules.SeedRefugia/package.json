@@ -1,0 +1,12 @@
+{
+  "project": "ArtificialLife.Modules.SeedRefugia.csproj",
+  "testClasses": ["ArtificialLife.Tests.SeedRefugiaTests"],
+  "packages": [{
+    "manifest": {
+      "id": "seed-refugia", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+      "entryType": "ArtificialLife.Modules.SeedRefugia.RuntimeSeedRefugia",
+      "provides": ["seed-refugia"], "requires": ["water-cycle"],
+      "schemas": {"seed-refugia.cooling": 1}, "settings": {"maxHeatRelief": 6}
+    }
+  }]
+}

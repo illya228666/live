@@ -31,6 +31,10 @@
     {
       "id": "water-cycle",
       "description": "src/ArtificialLife.Modules.WaterCycle/package.json"
+    },
+    {
+      "id": "seed-refugia",
+      "description": "src/ArtificialLife.Modules.SeedRefugia/package.json"
     }
   ]
 }

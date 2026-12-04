@@ -27,7 +27,10 @@ internal static class FloraHabitat
                 Radius: e.Components["temperature.emitter"].Read<double>("radius"))).ToArray();
         double maximumUptake = frame.ModuleState.TryGetValue(RuntimeSoil.Id, out var soil)
             ? soil.Read<double>("uptakePerSecond") : 0;
-        int open = 0, viable = 0, heatBlocked = 0;
+        var refugia = frame.Entities.Where(e => e.Components.ContainsKey(FloraRefugia.Field) && e.Components.ContainsKey("water-cycle.ground"))
+            .Select(e => (e.Position, e.Components["water-cycle.ground"].Read<double>("width") * .65,
+                e.Components[FloraRefugia.Field].Read<double>("relief"))).ToArray();
+        int open = 0, viable = 0, heatBlocked = 0, newlyViable = 0;
         for (int iy = 0; iy < Side; iy++)
         for (int ix = 0; ix < Side; ix++)
         {
@@ -45,8 +48,12 @@ internal static class FloraHabitat
             open++;
             double heat = 0;
             foreach (var source in emitters) heat += HeatAt(at, source.Position, source.Strength, source.Radius);
-            double bestCase = growth * Suitability(heat, neighbors) - maintenance + maximumUptake;
-            if (bestCase > 0) viable++;
+            double bestCase = growth * Suitability(FloraRefugia.HeatAfterCooling(at, heat, refugia), neighbors) - maintenance + maximumUptake;
+            if (bestCase > 0)
+            {
+                viable++;
+                if (growth * Suitability(heat, neighbors) - maintenance + maximumUptake <= 0) newlyViable++;
+            }
             else if (growth * Suitability(0, neighbors) - maintenance + maximumUptake > 0) heatBlocked++;
         }
         // Positive only means possible with full root supply; it is not a prediction of establishment.
@@ -56,7 +63,8 @@ internal static class FloraHabitat
             KeyValuePair.Create("habitatSamples", (double)(Side * Side)),
             KeyValuePair.Create("openHabitatSamples", (double)open),
             KeyValuePair.Create("viableOpenHabitatAtFullUptake", (double)viable),
-            KeyValuePair.Create("heatBlockedOpenHabitatAtFullUptake", (double)heatBlocked)
+            KeyValuePair.Create("heatBlockedOpenHabitatAtFullUptake", (double)heatBlocked),
+            KeyValuePair.Create("openHabitatHelpedByRainAtFullUptake", (double)newlyViable)
         ];
     }
 }
