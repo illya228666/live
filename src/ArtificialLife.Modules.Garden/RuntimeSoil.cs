@@ -8,15 +8,17 @@ public sealed class RuntimeSoil : IRuntimeModule
     internal const string Id = "soil";
     internal const string Root = "soil.root";
     internal const int Width = 16;
-    private double mineralizationPerSecond, uptakePerSecond, mineralExchangePerSecond;
+    private double mineralizationPerSecond, uptakePerSecond, resourceUptakePerSecond, mineralExchangePerSecond;
 
     public void Register(ModuleBuilder builder)
     {
         mineralizationPerSecond = builder.Settings.Number("mineralizationPerSecond", 0.015);
         uptakePerSecond = builder.Settings.Number("uptakePerSecond", 0.003);
+        resourceUptakePerSecond = builder.Settings.Number("resourceUptakePerSecond", uptakePerSecond);
         mineralExchangePerSecond = builder.Settings.Number("mineralExchangePerSecond", 0);
         if (!double.IsFinite(mineralizationPerSecond) || mineralizationPerSecond < 0 ||
             !double.IsFinite(uptakePerSecond) || uptakePerSecond < 0 ||
+            !double.IsFinite(resourceUptakePerSecond) || resourceUptakePerSecond < 0 ||
             !double.IsFinite(mineralExchangePerSecond) || mineralExchangePerSecond < 0)
             throw new InvalidDataException("Invalid soil settings.");
         builder.Components.Add(new(Root, 1, (_, entity) => entity.Components.ContainsKey(RuntimeFlora.Plant),
@@ -54,6 +56,8 @@ public sealed class RuntimeSoil : IRuntimeModule
             state.Write("mineral", new double[Width * Width]);
         }
         state.Write("uptakePerSecond", uptakePerSecond);
+        if (resourceUptakePerSecond != uptakePerSecond) state.Write("resourceUptakePerSecond", resourceUptakePerSecond);
+        else state.Values.Remove("resourceUptakePerSecond");
     }
 
     private void Mineralize(RuntimeWorld world)
@@ -123,6 +127,7 @@ internal sealed class SoilExchange(ComponentData state, WorldOptions options)
     private readonly double[] delivered = new double[RuntimeSoil.Width * RuntimeSoil.Width];
     private double added;
     internal double UptakeLimit { get; } = state.Read<double>("uptakePerSecond") * options.TimeStep;
+    internal double ResourceUptakeLimit { get; } = state.Read("resourceUptakePerSecond", state.Read<double>("uptakePerSecond")) * options.TimeStep;
 
     internal int CellAt(Position position)
     {

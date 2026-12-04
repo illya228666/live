@@ -8,7 +8,7 @@ public sealed class RuntimeFlora : IRuntimeModule
     public const string Plant = "flora.plant";
     private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants, initialPlantCount;
-    private bool heritableDispersal, useInheritedCap;
+    private bool heritableDispersal, useInheritedCap, resourceGrowth;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
     private double rootRadius, canopyShadeStrength, canopyRampSeconds;
 
@@ -27,6 +27,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         competitionRampSeconds = builder.Settings.Number("competitionRampSeconds", 0);
         canopyShadeStrength = builder.Settings.Number("canopyShadeStrength", 0);
         canopyRampSeconds = builder.Settings.Number("canopyRampSeconds", 0);
+        resourceGrowth = builder.Settings.Boolean("resourceGrowth");
         if (!double.IsFinite(competitionRampSeconds) || competitionRampSeconds < 0 ||
             !double.IsFinite(canopyShadeStrength) || canopyShadeStrength is < 0 or > 8 ||
             !double.IsFinite(canopyRampSeconds) || canopyRampSeconds < 0 ||
@@ -63,11 +64,14 @@ public sealed class RuntimeFlora : IRuntimeModule
             builder.Metrics.Add(frame =>
             {
                 var state = frame.ModuleState["flora"];
+                // This old upper-bound diagnostic assumes independent additive soil uptake.
+                if (state.Read<bool>("resourceGrowthEnabled")) return [];
                 int cap = useInheritedCap ? state.Read(InheritedCap, maximumPlants) : maximumPlants;
                 return FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond, seedSpacing,
                     state.Read("activeCrowdingRadius", crowdingRadius), heritableDispersal, cap,
                     canopyShadeStrength, CanopyBlend(frame.Time, state.Read("canopyStartedAt", double.NegativeInfinity)));
             });
+        if (resourceGrowth) builder.Metrics.Add(MeasureResources);
         if (canopyShadeStrength > 0) builder.Metrics.Add(frame =>
         {
             var shares = frame.Entities.Where(e => e.Components.ContainsKey(Plant))
@@ -84,6 +88,8 @@ public sealed class RuntimeFlora : IRuntimeModule
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("flora");
+        if (!resourceGrowth && state.Read<bool>("resourceGrowthEnabled"))
+            RetireResourceStores(world, state);
         if (canopyShadeStrength > 0)
         {
             if (previous is not null && !state.Read<bool>("canopyEnabled")) state.Write("canopyStartedAt", world.Time);
@@ -127,16 +133,45 @@ public sealed class RuntimeFlora : IRuntimeModule
         FloraDispersal.Migrate(world);
     }
 
+    private static void RetireResourceStores(RuntimeWorld world, ComponentData state)
+    {
+        var water = new RootWaterExchange(world);
+        if (!water.Available || !world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState))
+            throw new InvalidDataException("Cannot retire plant reserves without their original reservoirs.");
+        var soil = new SoilExchange(soilState, world.Options);
+        double returned = 0;
+        foreach (var plant in world.Entities.Where(e => e.Components.ContainsKey(Plant)))
+        {
+            var data = plant.Require(Plant);
+            water.ReturnVapor(data.Read<double>(PlantResourceBudget.WaterKey));
+            double minerals = data.Read<double>(PlantResourceBudget.MineralKey);
+            soil.Deposit(soil.CellAt(plant.Position), minerals);
+            returned += minerals;
+            data.Values.Remove(PlantResourceBudget.WaterKey);
+            data.Values.Remove(PlantResourceBudget.MineralKey);
+            data.Values.Remove("growthLimit");
+            data.Values.Remove("waterStress");
+        }
+        water.Commit(); soil.Commit();
+        state.Write("mineralsReturned", state.Read<double>("mineralsReturned") + returned);
+        state.Values.Remove("resourceGrowthEnabled");
+    }
+
     private void Update(RuntimeWorld world)
     {
         var plants = world.Entities.Where(e => e.Components.ContainsKey(Plant)).ToArray();
         var emitters = world.Entities.Where(e => e.Components.ContainsKey("temperature.emitter")).ToArray();
         var survivors = new List<(RuntimeEntity Plant, double Biomass)>(plants.Length);
         var growth = new List<(RuntimeEntity Plant, double InitialMass, double Suitability, double Light, double NetGrowth,
-            int SoilCell, double Demand, List<SoilClaim>? RootClaims)>(plants.Length);
+            int SoilCell, double Demand, List<SoilClaim>? RootClaims, PlantResourceBudget Budget, double WaterAvailable)>(plants.Length);
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
+        var water = resourceGrowth && !world.HasAgent && soil is not null ? new RootWaterExchange(world) : null;
+        bool integrated = water?.Available == true;
+        if (integrated) state.Write("resourceGrowthEnabled", true);
+        else state.Values.Remove("resourceGrowthEnabled");
+        double ambient = world.ModuleState.TryGetValue("temperature", out var climate) ? climate.Read("ambient", 18.0) : 18;
         double activeCrowdingRadius = crowdingRadius;
         if (competitionRampSeconds > 0 && state.Values.ContainsKey("crowdingRampStartAge"))
         {
@@ -159,7 +194,10 @@ public sealed class RuntimeFlora : IRuntimeModule
             double heat = emitters.Sum(e =>
             {
                 var emitter = e.Require("temperature.emitter");
-                return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
+                double strength = emitter.Read<double>("strength");
+                double period = emitter.Read<double>("period");
+                if (integrated && period > 0) strength *= 1 + emitter.Read<double>("amplitude") * Math.Sin(Math.Tau * world.Time / period);
+                return FloraHabitat.HeatAt(plant.Position, e.Position, strength, emitter.Read<double>("radius"));
             });
             var (neighbors, shade) = neighborhood.Competition(plant.Position, plant.Id, activeCrowdingRadius);
             double light = FloraHabitat.LightShare(neighbors, shade, canopyShadeStrength, canopyBlend);
@@ -167,34 +205,72 @@ public sealed class RuntimeFlora : IRuntimeModule
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
-            double demand = soil is null ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
+            var budget = integrated ? PlantResourceBudget.Create(initialMass, dt, growthPerSecond, maintenancePerSecond, light, ambient + heat) : default;
+            double demand = soil is null || integrated ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
+            if (integrated) water!.Claim(plant, rootRadius, budget.WaterDemand(data.Read<double>(PlantResourceBudget.WaterKey), dt));
             var rootClaims = rootRadius > 0 ? soil?.ClaimRoots(plant.Position, cell, rootRadius, demand) : null;
             if (rootRadius == 0) soil?.Claim(cell, demand);
-            growth.Add((plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims));
+            growth.Add((plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims, budget, 0));
         }
 
-        foreach (var (plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims) in growth)
+        if (integrated)
+            for (int i = 0; i < growth.Count; i++)
+            {
+                var entry = growth[i];
+                var data = entry.Plant.Require(Plant);
+                entry.WaterAvailable = data.Read<double>(PlantResourceBudget.WaterKey) + water!.Uptake(entry.Plant);
+                entry.Demand = entry.Budget.MineralDemand(data.Read<double>(PlantResourceBudget.MineralKey), soil!.ResourceUptakeLimit, dt, entry.WaterAvailable);
+                if (rootRadius > 0) entry.RootClaims = soil.ClaimRoots(entry.Plant.Position, entry.SoilCell, rootRadius, entry.Demand);
+                else soil.Claim(entry.SoilCell, entry.Demand);
+                growth[i] = entry;
+            }
+
+        double drawnMinerals = 0, convertedMinerals = 0, returnedMinerals = 0;
+        foreach (var (plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims, budget, waterAvailable) in growth)
         {
             double uptake = rootRadius > 0 ? soil?.Uptake(rootClaims) ?? 0 : soil?.Uptake(cell, demand) ?? 0;
-            double biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
-            // At exhaustion only the available tissue was spent. Deletion adds no second deposit.
-            soil?.Deposit(cell, Math.Min(maintenancePerSecond * dt, initialMass + growthPerSecond * suitability * dt + uptake));
+            var data = plant.Require(Plant);
+            double biomass, realizedRate;
+            if (integrated)
+            {
+                var result = budget.Settle(waterAvailable,
+                    data.Read<double>(PlantResourceBudget.MineralKey) + uptake);
+                biomass = result.Mass;
+                bool dies = biomass <= 0;
+                double returned = result.ExcessMinerals + (dies ? result.Minerals : 0);
+                soil!.Deposit(cell, result.Shed + returned);
+                water!.ReturnVapor(result.ToVapor + (dies ? result.Water : 0));
+                drawnMinerals += uptake;
+                convertedMinerals += result.Growth;
+                returnedMinerals += returned;
+                data.Write(PlantResourceBudget.WaterKey, result.Water);
+                data.Write(PlantResourceBudget.MineralKey, result.Minerals);
+                data.Write("waterStress", result.WaterStress);
+                data.Write("growthLimit", result.Limit);
+                realizedRate = (biomass - initialMass) / dt;
+            }
+            else
+            {
+                biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
+                // At exhaustion only the available tissue was spent. Deletion adds no second deposit.
+                soil?.Deposit(cell, Math.Min(maintenancePerSecond * dt, initialMass + growthPerSecond * suitability * dt + uptake));
+                realizedRate = netGrowth + uptake / dt;
+            }
             if (biomass <= 0)
             {
                 world.Entities.Remove(plant);
                 state.Write("exhaustionDeaths", state.Read<long>("exhaustionDeaths") + 1);
                 continue;
             }
-            var data = plant.Require(Plant);
             data.Write("suitability", suitability);
             if (canopyShadeStrength > 0) data.Write("lightShare", light);
             else data.Values.Remove("lightShare");
-            data.Write("netGrowthPerSecond", netGrowth + uptake / dt);
+            data.Write("netGrowthPerSecond", realizedRate);
             if (plant.Components.TryGetValue(RuntimeSoil.Root, out var root))
                 root.Write("uptakePerSecond", uptake / dt);
             survivors.Add((plant, biomass));
         }
-        soil?.Commit();
+        water?.Commit();
 
         // All exhausted plants free their space and capacity before any seed is attempted.
         int count = survivors.Count;
@@ -222,6 +298,27 @@ public sealed class RuntimeFlora : IRuntimeModule
                         seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
                         seedSites.Add(seed.Id, position, 0);
                     }
+                    if (integrated)
+                    {
+                        if (!heritableDispersal)
+                        {
+                            var seedData = seed.Components[Plant] = new();
+                            InitializePlant(seedData, .18, seedIntervalSeconds);
+                            seedSites.Add(seed.Id, position, 0);
+                        }
+                        var child = seed.Require(Plant);
+                        double seedMass = child.Read<double>("biomass");
+                        double share = seedMass / biomass;
+                        foreach (var key in new[] { PlantResourceBudget.WaterKey, PlantResourceBudget.MineralKey })
+                        {
+                            double reserve = data.Read<double>(key);
+                            double transfer = reserve * share;
+                            child.Write(key, transfer);
+                            data.Write(key, reserve - transfer);
+                        }
+                        // Biomass paid by the parent traces either to the seed or to local organic residue.
+                        if (heritableDispersal) soil!.Deposit(soil.CellAt(plant.Position), FloraDispersal.SeedBudget - seedMass);
+                    }
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
                     biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;
@@ -231,6 +328,26 @@ public sealed class RuntimeFlora : IRuntimeModule
             data.Write("biomass", biomass);
             data.Write("seedInSeconds", Math.Max(-seedIntervalSeconds, remaining));
         }
+        soil?.Commit();
+        if (integrated)
+        {
+            state.Write("mineralsDrawn", state.Read<double>("mineralsDrawn") + drawnMinerals);
+            state.Write("mineralsConverted", state.Read<double>("mineralsConverted") + convertedMinerals);
+            state.Write("mineralsReturned", state.Read<double>("mineralsReturned") + returnedMinerals);
+        }
+    }
+
+    private static IEnumerable<KeyValuePair<string, double>> MeasureResources(RuntimeFrame frame)
+    {
+        var state = frame.ModuleState["flora"];
+        if (!state.Read<bool>("resourceGrowthEnabled")) return [];
+        var plants = frame.Entities.Where(e => e.Components.ContainsKey(Plant)).Select(e => e.Components[Plant]).ToArray();
+        double reserve = plants.Sum(d => d.Read<double>(PlantResourceBudget.MineralKey));
+        double drawn = state.Read<double>("mineralsDrawn"), converted = state.Read<double>("mineralsConverted"), returned = state.Read<double>("mineralsReturned");
+        return [KeyValuePair.Create("mineralReserve", reserve), KeyValuePair.Create("mineralsConverted", converted),
+            KeyValuePair.Create("plantMineralBalanceError", drawn - converted - returned - reserve),
+            .. new[] { "water", "minerals", "light", "temperature", "capacity" }.Select(limit =>
+                KeyValuePair.Create("growthLimited:" + limit, (double)plants.Count(d => d.Read<string>("growthLimit") == limit)))];
     }
 
     private double CanopyBlend(double time, double start) => canopyShadeStrength <= 0 ? 0 :

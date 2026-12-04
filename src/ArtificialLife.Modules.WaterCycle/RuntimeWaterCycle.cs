@@ -102,13 +102,17 @@ public sealed class RuntimeWaterCycle : IRuntimeModule
         var state = frame.ModuleState[Id];
         var ground = frame.Entities.Where(e => e.Components.ContainsKey(Ground))
             .Select(e => e.Components[Ground].Read<double>("wetness")).ToArray();
+        double plantWater = frame.Entities.Sum(e => e.Components.TryGetValue("flora.plant", out var plant)
+            ? plant.Read<double>("waterReserve") : 0);
         double soil = ground.Sum(), vapor = state.Read<double>("vapor");
         return [
             KeyValuePair.Create("soilWater", soil),
             KeyValuePair.Create("vapor", vapor),
-            KeyValuePair.Create("waterBalanceError", soil + vapor - state.Read<double>("totalWater")),
+            KeyValuePair.Create("plantWater", plantWater),
+            KeyValuePair.Create("waterBalanceError", soil + vapor + plantWater - state.Read<double>("totalWater")),
             KeyValuePair.Create("precipitated", state.Read<double>("precipitated")),
             KeyValuePair.Create("evaporated", state.Read<double>("evaporated")),
+            KeyValuePair.Create("transpired", state.Read<double>("transpired")),
             KeyValuePair.Create("wetCells", (double)ground.Count(x => x >= .45)),
             KeyValuePair.Create("rainRate", frame.Entities.Single(e => e.Components.ContainsKey(Cloud)).Components[Cloud].Read<double>("rain"))
         ];

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using ArtificialLife.Application;
 using ArtificialLife.Core;
+using ArtificialLife.Modules.WaterCycle;
 using Xunit;
 
 namespace ArtificialLife.Tests;
@@ -151,6 +152,50 @@ public sealed class SparseEcosystemTests
     }
 
     private static double Mass(RuntimeEntity plant) => plant.Require("flora.plant").Read<double>("biomass");
+
+    [Theory]
+    [InlineData("water")]
+    [InlineData("minerals")]
+    [InlineData("temperature")]
+    public void GrowthUsesTheLocallyLimitingResourceInsteadOfAddingMineralMassDirectly(string limit)
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        using var weather = new RuntimeWaterCycle();
+        weather.Migrate(world, null);
+        var first = Plant(world, new(8, 8), .4);
+        var second = Plant(world, new(91, 91), .4);
+        var soil = world.State("soil");
+        var minerals = Enumerable.Repeat(1.0, 256).ToArray();
+        if (limit == "minerals") minerals[(int)(first.Position.Y / world.Options.Height * 16) * 16 +
+            (int)(first.Position.X / world.Options.Width * 16)] = 0;
+        soil.Write("mineral", minerals);
+        soil.Write("organic", new double[256]);
+        soil.Write("uptakePerSecond", .016);
+        var water = world.State("water-cycle");
+        if (limit == "water")
+        {
+            world.Entities.First(e => e.Components.ContainsKey("water-cycle.ground")).Require("water-cycle.ground").Write("wetness", 0.0);
+            water.Write("vapor", water.Read<double>("vapor") + .3);
+        }
+        if (limit == "temperature")
+        {
+            var heat = world.CreateEntity(first.Position).Components["temperature.emitter"] = new();
+            heat.Write("strength", 60.0); heat.Write("radius", 3.0);
+        }
+        var update = Grow(new { resourceGrowth = true, canopyShadeStrength = .9 });
+        for (int i = 0; i < 10; i++) update(world);
+        Assert.True(Mass(first) < .4);
+        Assert.True(Mass(second) > .4);
+        Assert.Equal(limit, first.Require("flora.plant").Read<string>("growthLimit"));
+        double waterInSoil = world.Entities.Where(e => e.Components.ContainsKey("water-cycle.ground"))
+            .Sum(e => e.Require("water-cycle.ground").Read<double>("wetness"));
+        double waterInPlants = new[] { first, second }.Sum(e => e.Require("flora.plant").Read<double>("waterReserve"));
+        Assert.Equal(water.Read<double>("totalWater"), waterInSoil + water.Read<double>("vapor") + waterInPlants, 11);
+        var flora = world.State("flora");
+        double mineralReserve = new[] { first, second }.Sum(e => e.Require("flora.plant").Read<double>("mineralReserve"));
+        Assert.Equal(flora.Read<double>("mineralsDrawn"), flora.Read<double>("mineralsConverted") +
+            flora.Read<double>("mineralsReturned") + mineralReserve, 11);
+    }
 
     [Fact]
     public void MatureCrownsShadeTheirLocalNeighborsButDoNotShadeThemselves()

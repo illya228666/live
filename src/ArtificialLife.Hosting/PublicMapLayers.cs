@@ -11,7 +11,7 @@ public static class PublicMapLayers
 {
     private const string Plant = "flora.plant";
     private static readonly Func<RuntimeFrame, PublicMapLayer?>[] Sources =
-        [Minerals, Moisture, Pollination, Temperature, Cargo, Vegetation, Shade];
+        [Minerals, Moisture, Pollination, Temperature, Cargo, Vegetation, Shade, GrowthLimit, GrowthBalance];
 
     public static PublicMapLayer[] Project(RuntimeFrame frame) =>
         Sources.Select(source => source(frame)).OfType<PublicMapLayer>().ToArray();
@@ -166,6 +166,53 @@ public static class PublicMapLayers
         return new("canopy-shade", "Затенение",
             "Потеря света у растений от соседей. Крупнее кольцо — сильнее затенение; оранжевые кольца означают потерю от 50%. Пустые участки не измеряются.",
             "%", "#ffd46a", 0, 100, Markers: [.. markers]);
+    }
+
+    private static bool ResourceGrowthEnabled(RuntimeFrame frame) =>
+        frame.ModuleState.TryGetValue("flora", out var flora) &&
+        flora.Values.TryGetValue("resourceGrowthEnabled", out var enabled) &&
+        enabled.ValueKind == JsonValueKind.True;
+
+    private static PublicMapLayer? GrowthLimit(RuntimeFrame frame)
+    {
+        if (!ResourceGrowthEnabled(frame)) return null;
+        var markers = new List<PublicMapMarker>();
+        foreach (var entity in frame.Entities)
+        {
+            if (!entity.Components.TryGetValue(Plant, out var plant) ||
+                !plant.Values.TryGetValue("growthLimit", out var limit) ||
+                limit.ValueKind != JsonValueKind.String)
+                continue;
+            string? color = limit.GetString() switch
+            {
+                "water" => "#58c9ff",
+                "minerals" => "#b1ee71",
+                "light" => "#ffe171",
+                "temperature" => "#ff7963",
+                "capacity" => "#ceabff",
+                _ => null
+            };
+            if (color is not null) markers.Add(Marker(entity, 1, color));
+        }
+        return new("growth-limit", "Что тормозит рост",
+            "Главное ограничение для каждого растения: голубой — вода, зелёный — минералы, жёлтый — свет, коралловый — температура, сиреневый — предел размера.",
+            "", "#58c9ff", 0, 1, Markers: [.. markers]);
+    }
+
+    private static PublicMapLayer? GrowthBalance(RuntimeFrame frame)
+    {
+        if (!ResourceGrowthEnabled(frame)) return null;
+        var markers = new List<PublicMapMarker>();
+        foreach (var entity in frame.Entities)
+        {
+            if (!entity.Components.TryGetValue(Plant, out var plant) ||
+                !TryReadNumber(plant, "netGrowthPerSecond", out var rate) || rate == 0)
+                continue;
+            markers.Add(Marker(entity, Math.Abs(rate), rate > 0 ? "#65efa6" : "#ff876c"));
+        }
+        return new("growth-balance", "Рост и потери",
+            "Чистое изменение биомассы: зелёные растения набирают массу, коралловые теряют. Размер отметки показывает скорость; без изменения отметки нет.",
+            "ед. массы/с", "#65efa6", 0, .05, Markers: [.. markers]);
     }
 
     private static bool TryReadNumber(ComponentSnapshot component, string key, out double result)

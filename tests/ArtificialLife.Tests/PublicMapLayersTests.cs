@@ -93,6 +93,38 @@ public sealed class PublicMapLayersTests
             { ["flora"] = ComponentSnapshot.Capture(new ComponentData()) } }), x => x.Id == "canopy-shade");
     }
 
+    [Fact]
+    public void GrowthLayersReportOnlyEnabledAndMeasuredPlants()
+    {
+        var water = Data("growthLimit", "water");
+        water.Write("netGrowthPerSecond", .025);
+        var light = Data("growthLimit", "light");
+        light.Write("netGrowthPerSecond", -.125);
+        var scene = Frame([Entity(1, 1, 1, "flora.plant", water),
+            Entity(2, 2, 2, "flora.plant", light),
+            Entity(3, 3, 3, "flora.plant", Data("growthLimit", "minerals")),
+            Entity(4, 4, 4, "flora.plant", Data("growthLimit", "temperature")),
+            Entity(5, 5, 5, "flora.plant", Data("growthLimit", "capacity")),
+            Entity(6, 6, 6, "flora.plant", Data("growthLimit", "unknown")),
+            Entity(7, 7, 7, "flora.plant", Data("netGrowthPerSecond", 0d)),
+            Entity(8, 8, 8, "flora.plant", Data("netGrowthPerSecond", "invalid")),
+            Entity(9, 9, 9, "food.apple", water),
+            Entity(10, 10, 10, "flora.plant", Data("growthLimit", 42))],
+            new() { ["flora"] = ComponentSnapshot.Capture(Data("resourceGrowthEnabled", true)) });
+
+        var active = PublicMapLayers.Project(scene);
+        var limits = active.Single(x => x.Id == "growth-limit").Markers!;
+        Assert.Equal(new[] { "1", "2", "3", "4", "5" }, limits.Select(m => m.EntityId));
+        Assert.Equal(5, limits.Select(m => m.Color).Distinct().Count());
+        var growth = active.Single(x => x.Id == "growth-balance").Markers!;
+        Assert.Equal(new[] { "1", "2" }, growth.Select(m => m.EntityId));
+        Assert.Equal(new[] { .025, .125 }, growth.Select(m => m.Value));
+        Assert.NotEqual(growth[0].Color, growth[1].Color);
+        Assert.DoesNotContain(PublicMapLayers.Project(scene with { ModuleState = new Dictionary<string, ComponentSnapshot>
+            { ["flora"] = ComponentSnapshot.Capture(Data("resourceGrowthEnabled", false)) } }),
+            x => x.Id is "growth-limit" or "growth-balance");
+    }
+
     private static RuntimeFrame Frame(EntitySnapshot[] entities, Dictionary<string, ComponentSnapshot> states) =>
         new(20, 20, 1, 1, 0, null!, entities, states);
     private static EntitySnapshot Entity(long id, double x, double y, string key, ComponentData component) =>

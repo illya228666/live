@@ -1,0 +1,9 @@
+# Plant growth from local resource budgets
+
+In World Only, with soil and the water cycle active, gross production is the least of the light, temperature, water, mineral and tissue-capacity budgets. Light provides potential production, not mass. Soil minerals in the root reserve become new tissue one-for-one in the simulation's mass units. A hot site increases plant maintenance and water demand. Dry plants use their stored water first and lose tissue faster if maintenance water is unavailable. The older growth model remains available when the resource modules aren't active.
+
+Roots claim from cells they reach; overlapping plants share each cell proportionally. First allocate water, then claim minerals for that attainable production and a small storage buffer. Maintenance and growth water return to atmospheric vapor; water in living plants is part of the closed water ledger. Shed tissue and unused mineral stores return to organic soil, where the existing mineralization process acts. Seeds receive a portion of the parent's reserves; dispersal losses leave organic material at the parent. The update does not fill new reserves by fiat or change the ground grid, world size, entities, or clock.
+
+**What limits growth** reports the tightest budget rather than terrain suitability alone. **Growth and losses** shows measured tissue changes from plant physiology; subsequent grazing is a separate process. The former habitat diagnostic assumed additive mineral growth and is not published while the integrated model is active.
+
+Validate paired dry/wet sites, thermal and mineral limits, water and plant mineral ledgers, a checkpoint continuation, and a short comparison of the existing world before deploying. A successful short run says these rules and balances work; it does not prove that a persistent colony or front has already emerged.
