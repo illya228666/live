@@ -17,7 +17,8 @@ internal static class FloraHabitat
         return strength * Math.Exp(-distance * distance / (2 * radius * radius));
     }
 
-    internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance)
+    internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance,
+        double seedSpacing = Spacing, double crowdingRadius = CrowdingRadius)
     {
         var plants = frame.Entities.Where(e => e.Components.ContainsKey(RuntimeFlora.Plant)).ToArray();
         var masses = plants.Select(e => e.Components[RuntimeFlora.Plant].Read<double>("biomass")).ToArray();
@@ -37,8 +38,8 @@ internal static class FloraHabitat
             {
                 double dx = plant.Position.X - at.X, dy = plant.Position.Y - at.Y;
                 double distanceSquared = dx * dx + dy * dy;
-                if (distanceSquared < Spacing * Spacing) { occupied = true; break; }
-                if (distanceSquared < CrowdingRadius * CrowdingRadius) neighbors++;
+                if (distanceSquared < seedSpacing * seedSpacing) { occupied = true; break; }
+                if (distanceSquared < crowdingRadius * crowdingRadius) neighbors++;
             }
             if (occupied) continue;
             open++;

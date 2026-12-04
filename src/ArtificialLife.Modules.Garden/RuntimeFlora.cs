@@ -9,7 +9,7 @@ public sealed class RuntimeFlora : IRuntimeModule
     private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants;
     private bool heritableDispersal, useInheritedCap;
-    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds;
+    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
 
     public void Register(ModuleBuilder builder)
     {
@@ -19,6 +19,13 @@ public sealed class RuntimeFlora : IRuntimeModule
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
+        crowdingRadius = builder.Settings.Number("crowdingRadius", FloraHabitat.CrowdingRadius);
+        seedSpacing = builder.Settings.Number("seedSpacing", FloraHabitat.Spacing);
+        competitionRampSeconds = builder.Settings.Number("competitionRampSeconds", 0);
+        if (!double.IsFinite(competitionRampSeconds) || competitionRampSeconds < 0 ||
+            !double.IsFinite(crowdingRadius) || crowdingRadius <= 0 ||
+            !double.IsFinite(seedSpacing) || seedSpacing <= 0)
+            throw new InvalidDataException("Invalid flora spacing settings.");
         if (maximumPlants < 1 || !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
             !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
             !double.IsFinite(seedIntervalSeconds) || seedIntervalSeconds <= 0)
@@ -46,12 +53,31 @@ public sealed class RuntimeFlora : IRuntimeModule
         });
         if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
         if (builder.Settings.Boolean("habitatDiagnostics"))
-            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond));
+            builder.Metrics.Add(frame => FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond,
+                seedSpacing, frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius)));
+        if (competitionRampSeconds > 0) builder.Metrics.Add(frame => [
+            KeyValuePair.Create("activeCrowdingRadius", frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius))
+        ]);
     }
 
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("flora");
+        if (previous is not null && competitionRampSeconds > 0)
+        {
+            // Begin at the actual current radius, including on an upgrade mid-transition.
+            double oldTarget = new RuntimeSettings(previous.Settings).Number("crowdingRadius", FloraHabitat.CrowdingRadius);
+            double from = state.Read("activeCrowdingRadius", oldTarget);
+            state.Write("crowdingRampStartAge", world.Age);
+            state.Write("crowdingRampFrom", from);
+            state.Write("activeCrowdingRadius", from);
+        }
+        else
+        {
+            state.Values.Remove("crowdingRampStartAge");
+            state.Values.Remove("crowdingRampFrom");
+            state.Values.Remove("activeCrowdingRadius");
+        }
         if (!heritableDispersal) return;
         if (useInheritedCap && previous is not null)
         {
@@ -70,6 +96,16 @@ public sealed class RuntimeFlora : IRuntimeModule
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
+        double activeCrowdingRadius = crowdingRadius;
+        if (competitionRampSeconds > 0 && state.Values.ContainsKey("crowdingRampStartAge"))
+        {
+            double elapsed = (world.Age - state.Read<long>("crowdingRampStartAge")) * dt;
+            double blend = Math.Clamp(elapsed / competitionRampSeconds, 0, 1);
+            double from = state.Read<double>("crowdingRampFrom");
+            activeCrowdingRadius = from + (crowdingRadius - from) * blend;
+            if (state.Read("activeCrowdingRadius", crowdingRadius) != activeCrowdingRadius)
+                state.Write("activeCrowdingRadius", activeCrowdingRadius);
+        }
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
@@ -79,7 +115,7 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var emitter = e.Require("temperature.emitter");
                 return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
             });
-            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < FloraHabitat.CrowdingRadius);
+            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < activeCrowdingRadius);
             double suitability = FloraHabitat.Suitability(heat, neighbors);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
@@ -125,7 +161,7 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var dispersal = heritableDispersal ? FloraDispersal.Read(data) : default;
                 double distance = heritableDispersal ? dispersal.Distance(sample) : 6 + sample * 8;
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
-                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= FloraHabitat.Spacing))
+                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= seedSpacing))
                 {
                     var seed = world.CreateEntity(position);
                     seed.Components["food.apple"] = new();
