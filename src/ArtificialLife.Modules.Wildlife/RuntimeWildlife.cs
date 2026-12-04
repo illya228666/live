@@ -46,6 +46,7 @@ public sealed class RuntimeWildlife : IRuntimeModule
     {
         if (!double.IsFinite(candidate.Options.MovementSpeed * speedFactor))
             throw new InvalidDataException("Wildlife speed exceeds the numeric range.");
+        candidate.State(stream).Write("controlledMovement", true);
         if (previous is not null) return;
         for (int i = 0; i < initialCount; i++)
         {
@@ -89,15 +90,21 @@ public sealed class RuntimeWildlife : IRuntimeModule
             double time = world.Time - world.Options.TimeStep;
             double next = state.Read<double>("nextTurnAt");
             double heading = state.Read<double>("heading"), target = state.Read<double>("targetHeading");
+            bool controlled = state.Values.ContainsKey("pace");
+            double speed = world.Options.MovementSpeed * speedFactor * state.Read<double>("pace", 1);
+            double distance = 0;
+            bool directed = state.Values.ContainsKey("steeringHeading");
+            if (directed) target = state.Read<double>("steeringHeading");
             while (time < world.Time)
             {
                 if (next <= time)
                 {
-                    target = world.Random(stream) * Math.Tau;
+                    double randomTarget = world.Random(stream) * Math.Tau;
+                    if (!directed) target = randomTarget;
                     // Occasional investigation, sampled only at ordinary turn times. No continuous
                     // pursuit, interception or privileged response to the agent's chosen action.
                     // Probability zero consumes no additional RNG and preserves legacy trajectories.
-                    if (world.HasAgent && approachProbability > 0 && world.Random(stream) < approachProbability)
+                    if (!directed && world.HasAgent && approachProbability > 0 && world.Random(stream) < approachProbability)
                     {
                         double dx = world.Agent.Position.X - animal.Position.X, dy = world.Agent.Position.Y - animal.Position.Y;
                         target = Normalize(Math.Atan2(dy, dx) + (2 * world.Random(stream) - 1) * approachSpread);
@@ -106,18 +113,19 @@ public sealed class RuntimeWildlife : IRuntimeModule
                     if (next <= time) throw new InvalidOperationException("Wildlife turn interval is below clock precision.");
                 }
                 double end = Math.Min(next, world.Time);
-                Move(animal, world, end - time, ref heading, ref target);
+                Move(animal, world, speed, end - time, ref heading, ref target);
+                distance += speed * (end - time);
                 time = end;
             }
             state.Write("heading", heading);
             state.Write("targetHeading", target);
             state.Write("nextTurnAt", next);
+            if (controlled) state.Write("distanceTraveled", distance);
         }
     }
 
-    private void Move(RuntimeEntity animal, RuntimeWorld world, double duration, ref double heading, ref double target)
+    private void Move(RuntimeEntity animal, RuntimeWorld world, double speed, double duration, ref double heading, ref double target)
     {
-        double speed = world.Options.MovementSpeed * speedFactor;
         double difference = Math.IEEERemainder(target - heading, Math.Tau);
         double turnTime = Math.Min(duration, Math.Abs(difference) / turnRate);
         double omega = Math.CopySign(turnRate, difference);

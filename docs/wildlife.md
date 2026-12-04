@@ -125,3 +125,39 @@ reference to either implementation.
 
 These checks establish technical extensibility. Learning to avoid the boar and
 retaining other behavior require a separate controlled learning experiment.
+
+## Population and breeding
+
+`grazing@1.2.0` enables `boarLifecycle`. Install it alongside a Wildlife
+build with controlled movement. A simultaneous initial installation creates
+the founding pair by the first simulation step. A running world with one
+boar keeps that animal's identity, position and grazing data and receives one
+partner. Worlds with multiple boars use the existing animals as founders.
+The installation is recorded in the checkpoint, including in an empty world.
+
+Founders must feed before breeding. Well-fed adults look for partners within
+24 units and can conceive once mutually chosen partners come within 3 units.
+Partners without a shared known parent or a direct parent–offspring relationship
+take priority. Gestation lasts 240 simulated seconds and uses one mass unit,
+set aside at conception for the entire litter. The litter size ranges from 2
+to 6. Offspring follow the mother, receive milk through age 180 seconds and can
+graze from 60 seconds. They can breed from age 840 seconds at sufficient mass
+and energy. Starvation and old age can end a life.
+
+Two alleles per trait control litter size and forage search distance. A piglet
+inherits one allele per trait from each parent. Each inherited allele has a
+5% chance of mutation. Longer search trips cover more ground and incur higher
+movement costs. The body sprite and vision diameter grow with the animal.
+
+The `grazing.boar-life` component carries age, parent IDs, alleles, reserves
+and pending litters. The existing observation stream exposes that state.
+`grazing` metrics report conceptions, births, maturity, deaths by cause,
+search distance and cost, living adults per parent pair, and maximum generation.
+For mass accounting, consumed plant mass equals the remaining grazing load plus
+grazing returns, grazing losses and assimilated mass. Founder mass plus
+assimilated mass equals live body, reserve and gestation mass plus lifecycle
+returns and losses.
+
+`BoarLifecycleTests` checks two generations across 20 fixed seeds with abundant
+forage, behaviour under shortage, kin preference, both inherited traits,
+one-time founder arrival and exact checkpoint continuation during pregnancy.

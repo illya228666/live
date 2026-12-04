@@ -26,7 +26,10 @@
     {
       "key": "boar", "component": "wildlife.boar", "sprite": "assets/boar.png", "color": "b69a83", "layer": 75, "scale": 0.1,
       "browser": {"label": "Кабан", "slot": "body", "size": 4.4},
-      "bindings": [{"property": "rotation", "component": "wildlife.boar", "field": "heading"}]
+      "bindings": [
+        {"property": "rotation", "component": "wildlife.boar", "field": "heading"},
+        {"property": "scale", "component": "wildlife.boar", "field": "bodyScale"}
+      ]
     }
   ]
 }

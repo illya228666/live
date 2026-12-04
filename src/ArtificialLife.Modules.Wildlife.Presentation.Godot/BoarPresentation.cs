@@ -32,7 +32,7 @@ public sealed class BoarPresentation : IGodotPresentation
         {
             if (!animal.Components.TryGetValue("wildlife.boar", out var state)) continue;
             var point = context.ToScreen(animal.Position);
-            float reach = context.Pixels(radius), size = context.Pixels(diameter);
+            float reach = context.Pixels(radius), size = context.Pixels(diameter * state.Read<double>("bodyScale", 1));
             context.Canvas.DrawCircle(point, reach, new Color(0.9f, 0.28f, 0.16f, 0.09f));
             context.Canvas.DrawArc(point, reach, 0, Mathf.Tau, 96, new Color(0.95f, 0.42f, 0.24f, 0.4f), 1, true);
             context.Canvas.DrawSetTransform(point, (float)state.Read<double>("heading"));
