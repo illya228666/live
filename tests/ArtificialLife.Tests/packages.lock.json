@@ -235,6 +235,12 @@
           "ArtificialLife.Core": "[1.0.0, )"
         }
       },
+      "artificiallife.modules.reproduction": {
+        "type": "Project",
+        "dependencies": {
+          "ArtificialLife.Core": "[1.0.0, )"
+        }
+      },
       "artificiallife.modules.temperature": {
         "type": "Project",
         "dependencies": {

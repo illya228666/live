@@ -1,4 +1,5 @@
 using ArtificialLife.Core;
+using ArtificialLife.Modules.Reproduction;
 
 namespace ArtificialLife.Modules.Garden;
 
@@ -117,23 +118,19 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         foreach (var animal in animals)
             Maintain(animal, byId);
 
-        var candidates = byId.Values.Where(e => Ready(e.Require(Component))).ToArray();
-        var choices = candidates.ToDictionary(e => e.Id, e => ChooseMate(e, candidates));
-        foreach (var animal in byId.Values)
-        {
-            var life = animal.Require(Component);
-            if (IsPregnant(life) && world.Time >= life.Read<double>("dueAt"))
-                Deliver(animal, life);
-            else if (life.Read<bool>("female") && choices.GetValueOrDefault(animal.Id) is { } mate &&
-                choices[mate.Id]?.Id == animal.Id && animal.Position.DistanceTo(mate.Position) <= ContactRadius)
-                Conceive(life, mate);
-        }
+        var pairs = PairedReproduction.Advance(byId.Values, world.Time, MateRadius, ContactRadius,
+            animal => Ready(animal.Require(Component)),
+            animal => animal.Require(Component).Read<bool>("female"),
+            CloseKin,
+            animal => PregnancyDue(animal.Require(Component)),
+            (mother, father) => Conceive(mother.Require(Component), father),
+            mother => Deliver(mother, mother.Require(Component)));
 
         foreach (var animal in byId.Values)
         {
             var life = animal.Require(Component);
-            var mate = Ready(life) ? choices.GetValueOrDefault(animal.Id) : null;
-            if (mate is not null && (!Ready(mate.Require(Component)) || choices[mate.Id]?.Id != animal.Id)) mate = null;
+            var mate = Ready(life) ? pairs.GetValueOrDefault(animal.Id) : null;
+            if (mate is not null && !Ready(mate.Require(Component))) mate = null;
             Steer(animal, life, byId.GetValueOrDefault(life.Read<long>("mother")),
                 families[animal.Id].Where(child => byId.ContainsKey(child.Id)), mate, plants);
         }
@@ -223,14 +220,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
     }
 
     private static bool IsPregnant(ComponentData life) => life.Values.ContainsKey("dueAt");
-
-    private static RuntimeEntity? ChooseMate(RuntimeEntity animal, RuntimeEntity[] candidates)
-    {
-        var life = animal.Require(Component);
-        return candidates.Where(e => e.Require(Component).Read<bool>("female") != life.Read<bool>("female") &&
-                animal.Position.DistanceTo(e.Position) <= MateRadius)
-            .MinBy(e => (CloseKin(animal, e), animal.Position.DistanceTo(e.Position), e.Id));
-    }
+    private static double? PregnancyDue(ComponentData life) => IsPregnant(life) ? life.Read<double>("dueAt") : null;
 
     private static bool CloseKin(RuntimeEntity first, RuntimeEntity second)
     {

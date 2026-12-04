@@ -61,6 +61,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.Seed
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.WaterCycle", "src\ArtificialLife.Modules.WaterCycle\ArtificialLife.Modules.WaterCycle.csproj", "{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.Reproduction", "src\ArtificialLife.Modules.Reproduction\ArtificialLife.Modules.Reproduction.csproj", "{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -70,6 +72,10 @@ Global
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714}.Release|Any CPU.Build.0 = Release|Any CPU
 		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -176,6 +182,7 @@ Global
 		{D9FBCCB9-3B17-433C-9502-5D3EEC032A1D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
+		{2CC43F9E-BFCB-4CBB-8DC4-5479B8AB1714} = {DA04DD3D-0081-4AFF-ABC5-B26120E25714}
 		{B8CA07B9-4799-4929-93B7-3EF4C0445D29} = {DA04DD3D-0081-4AFF-ABC5-B26120E25714}
 		{68D4B0CF-D2D9-47D1-A2D4-ECA0B79FB440} = {DA04DD3D-0081-4AFF-ABC5-B26120E25714}
 		{E6C7AFD6-69A5-45F0-9E04-8D6CC569399C} = {DA04DD3D-0081-4AFF-ABC5-B26120E25714}

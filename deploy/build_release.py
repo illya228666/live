@@ -172,7 +172,8 @@ def main():
             sprites = [(description.parent / files[visual["sprite"]]).resolve().relative_to(ROOT).as_posix()
                        for visual in definition["manifest"].get("visuals", [])
                        if visual.get("sprite") in files and Path(visual["sprite"]).suffix.lower() in (".png", ".webp")]
-            digest = fingerprint(description.parent, "tools/package-module.ps1", *sprites)
+            shared_inputs = config.get("sharedInputs", {}).get(entry["description"], [])
+            digest = fingerprint(description.parent, "tools/package-module.ps1", *sprites, *shared_inputs)
             if old.get(name, {}).get("input") == digest:
                 modules.append(old[name])
                 continue
