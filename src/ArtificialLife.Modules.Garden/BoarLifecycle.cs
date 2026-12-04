@@ -12,8 +12,6 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
 
     internal static void Install(RuntimeWorld world, ComponentData ledger)
     {
-        if (!world.State("wildlife").Read<bool>("controlledMovement"))
-            throw new InvalidDataException("Boar lifecycle requires a wildlife package with controlled movement. Upgrade both packages together.");
         if (ledger.Read<bool>("lifecycleInstalled")) return;
         var founders = world.Entities.Where(e => e.Components.ContainsKey(Boar)).OrderBy(e => e.Id).ToList();
         if (founders.Count == 1)
@@ -80,6 +78,12 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
     internal static bool WantsFood(ComponentData life) => Hunger(life) >= 0.35 ||
         (NeedsFirstMeal(life) && Hunger(life) >= 0.05);
     internal static bool CanGraze(RuntimeWorld world, ComponentData life) => Age(world, life) >= FirstGrazing;
+    internal static void RequireMovement(RuntimeEntity animal, long age)
+    {
+        if (animal.Require(Boar).Read<long>("movementAge", -1) != age)
+            throw new InvalidDataException("Boar lifecycle requires a wildlife package with controlled movement. Upgrade both packages together.");
+    }
+
     private static double Age(RuntimeWorld world, ComponentData life) => world.Time - life.Read<double>("bornAt");
     private static bool NeedsFirstMeal(ComponentData life) => life.Read<int>("generation") == 0 && !life.Read<bool>("hasFed");
 

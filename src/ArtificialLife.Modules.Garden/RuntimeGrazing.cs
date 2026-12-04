@@ -43,7 +43,7 @@ public sealed class RuntimeGrazing : IRuntimeModule
         {
             // Same-batch migrations may run before Wildlife. Its movement system
             // always runs before feeding, so a first step can finish that install.
-            if (world.ModuleState.TryGetValue("wildlife", out var wildlife) && wildlife.Read<bool>("controlledMovement"))
+            if (world.ModuleState.ContainsKey("wildlife"))
                 BoarLifecycle.Install(world, state);
         }
         else if (state.Read<bool>("lifecycleInstalled"))
@@ -55,7 +55,8 @@ public sealed class RuntimeGrazing : IRuntimeModule
         double dt = world.Options.TimeStep;
         double retained = Math.Exp(-Math.Log(2) * dt / ReturnHalfLifeSeconds);
         var state = world.State(Id);
-        if (boarLifecycle && !state.Read<bool>("lifecycleInstalled")) BoarLifecycle.Install(world, state);
+        bool needsFounders = boarLifecycle && !state.Read<bool>("lifecycleInstalled");
+        if (needsFounders) BoarLifecycle.Install(world, state);
         world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState);
         SoilExchange? soil = null;
         var lifecycle = boarLifecycle ? new BoarLifecycle(world, state, Deposit) : null;
@@ -80,6 +81,8 @@ public sealed class RuntimeGrazing : IRuntimeModule
                 }
             }
             animal.Components.TryGetValue(BoarLifecycle.Component, out var life);
+            if (life is not null && !needsFounders)
+                BoarLifecycle.RequireMovement(animal, world.Age);
             double hunger = life is null ? Math.Min(1, data.Read<double>("hunger") + 0.012 * dt) : BoarLifecycle.Hunger(life);
             double biteIn = Math.Max(0, data.Read<double>("biteInSeconds") - dt);
             var food = life is null || BoarLifecycle.CanGraze(world, life)

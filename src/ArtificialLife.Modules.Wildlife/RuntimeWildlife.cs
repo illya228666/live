@@ -46,7 +46,6 @@ public sealed class RuntimeWildlife : IRuntimeModule
     {
         if (!double.IsFinite(candidate.Options.MovementSpeed * speedFactor))
             throw new InvalidDataException("Wildlife speed exceeds the numeric range.");
-        candidate.State(stream).Write("controlledMovement", true);
         if (previous is not null) return;
         for (int i = 0; i < initialCount; i++)
         {
@@ -120,7 +119,11 @@ public sealed class RuntimeWildlife : IRuntimeModule
             state.Write("heading", heading);
             state.Write("targetHeading", target);
             state.Write("nextTurnAt", next);
-            if (controlled) state.Write("distanceTraveled", distance);
+            if (controlled)
+            {
+                state.Write("distanceTraveled", distance);
+                state.Write("movementAge", world.Age);
+            }
         }
     }
 
