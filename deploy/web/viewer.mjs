@@ -39,8 +39,7 @@ function updateFocus(next = "") {
   focusNote.textContent = focus ? "В фокусе: " + focus : "Выбери вид, чтобы выделить его на карте.";
 }
 
-function updateLegend(entities) {
-  const entries = legendCensus(entities);
+function updateLegend(entries) {
   for (const [name, { entry, button }] of legendNodes) {
     if (entries.has(name)) continue;
     if (button === document.activeElement) focusReset.focus({ preventScroll: true });
@@ -116,7 +115,7 @@ async function poll() {
       started = performance.now();
       age.textContent = numbers.format(frame.age);
       count.textContent = numbers.format(frame.entities.length);
-      updateLegend(frame.entities);
+      updateLegend(legendCensus(appearancesById.values()));
       empty.hidden = true;
     }
     failures = 0;

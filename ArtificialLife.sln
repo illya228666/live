@@ -59,6 +59,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.Gard
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.SeedlingCohorts", "src\ArtificialLife.Modules.SeedlingCohorts\ArtificialLife.Modules.SeedlingCohorts.csproj", "{86467E30-8A60-4B4B-9AD5-06A4A7E75F8D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ArtificialLife.Modules.WaterCycle", "src\ArtificialLife.Modules.WaterCycle\ArtificialLife.Modules.WaterCycle.csproj", "{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -68,6 +70,10 @@ Global
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9336BBFF-2D3A-4109-AA7F-B93B59BAF4A6}.Release|Any CPU.Build.0 = Release|Any CPU
 		{86467E30-8A60-4B4B-9AD5-06A4A7E75F8D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{86467E30-8A60-4B4B-9AD5-06A4A7E75F8D}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{86467E30-8A60-4B4B-9AD5-06A4A7E75F8D}.Release|Any CPU.ActiveCfg = Release|Any CPU

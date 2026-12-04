@@ -1,13 +1,13 @@
 {
   "project": "ArtificialLife.Modules.Garden.csproj",
-  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests"],
+  "testClasses": ["ArtificialLife.Tests.GardenTests", "ArtificialLife.Tests.SoilCycleTests", "ArtificialLife.Tests.FloraHabitatTests", "ArtificialLife.Tests.SparseEcosystemTests", "ArtificialLife.Tests.SoilMineralExchangeTests", "ArtificialLife.Tests.MothLifecycleTests", "ArtificialLife.Tests.MothNavigationTests", "ArtificialLife.Tests.GrazingNutrientReturnTests"],
   "packages": [
     {
       "manifest": {
-        "id": "flora", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "flora", "version": "1.5.1", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
         "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
-        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true},
+        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "habitatDiagnostics": true, "crowdingRadius": 8.0, "competitionRampSeconds": 375},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
           "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]}]
@@ -17,13 +17,16 @@
     },
     {
       "manifest": {
-        "id": "grazing", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "grazing", "version": "1.1.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeGrazing",
         "provides": ["grazing"], "requires": ["flora", "wildlife"],
-        "schemas": {"grazing.animal": 1, "grazing.scar": 1}, "stateSchemaVersion": 1, "settings": {},
+        "schemas": {"grazing.animal": 1, "grazing.scar": 1}, "stateSchemaVersion": 1, "settings": {"nutrientReturnFraction": 0.5},
         "visuals": [
           {"key": "grazer", "component": "grazing.animal", "scene": "res://@id@/@version@/grazer.tscn", "layer": 76,
             "bindings": [{"property": "rotation", "component": "wildlife.boar", "field": "heading"}, {"property": "alpha", "component": "grazing.animal", "field": "hunger", "scale": 0.6, "offset": 0.4}]},
+          {"key": "nutrient-return", "component": "grazing.animal", "layer": 58, "color": "dbb06a",
+            "browser": {"primitive": "glow", "size": 8, "only": true},
+            "bindings": [{"property": "alpha", "component": "grazing.animal", "field": "soilReturnPerSecond", "scale": 45}]},
           {"key": "scar", "component": "grazing.scar", "scene": "res://@id@/@version@/scar.tscn", "layer": 57,
             "bindings": [{"property": "alpha", "component": "grazing.scar", "field": "pressure"}]}
         ]
@@ -35,7 +38,7 @@
         "id": "pollination", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimePollination",
         "provides": ["pollination"], "requires": ["flora", "grazing", "vision.appearance"],
-        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true},
+        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true, "mothMaintenancePerSecond": 0.00125},
         "visuals": [
           {"key": "moth", "component": "pollination.moth", "scene": "res://@id@/@version@/moth.tscn", "sprite": "assets/moth-sprite.png", "layer": 80, "color": "f2d5a3",
             "browser": {"label": "Мотылёк", "slot": "body", "size": 2.7},

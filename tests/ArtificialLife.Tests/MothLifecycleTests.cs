@@ -166,6 +166,33 @@ public sealed partial class MothLifecycleTests
         finally { Directory.Delete(checkpoint, true); }
     }
 
+    [Fact]
+    public void ConfiguredMaintenanceUsesSimulationTimeAndConservesMass()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        var manifest = PublishLifecycle(packages.Options.PackageRoot);
+        var assembly = Assembly.Load(File.ReadAllBytes(Path.Combine(packages.Options.PackageRoot, "pollination", manifest.Version, manifest.Assembly)));
+        using var module = (IRuntimeModule)Activator.CreateInstance(assembly.GetType(manifest.EntryType, throwOnError: true)!)!;
+        manifest = manifest with { Settings = JsonSerializer.SerializeToElement(new { mothLifecycle = true, mothMaintenancePerSecond = 0.002 }) };
+        var builder = new ModuleBuilder(manifest, new TypeRegistry(8), new TypeRegistry(8));
+        module.Register(builder);
+        var world = new RuntimeWorld { Options = new WorldOptions { TimeStep = 0.25 } };
+        world.State("pollination").Version = 2;
+        var moth = world.CreateEntity(new Position(20, 20));
+        var data = moth.Components["pollination.moth"] = new ComponentData { Version = 2 };
+        data.Write("restInSeconds", 100.0);
+        module.Migrate(world, manifest);
+        var tick = Assert.Single(builder.Systems).Update;
+        for (int i = 0; i < 40; i++) tick(world);
+        Assert.Equal(0.07, data.Read<double>("reserve"), 12);
+        Assert.Equal(0.02, world.State("pollination").Read<double>("metabolicWaste"), 12);
+        Assert.Single(world.Entities);
+        AssertBalances(world, withSoil: false);
+
+        var invalid = manifest with { Settings = JsonSerializer.SerializeToElement(new { mothLifecycle = true, mothMaintenancePerSecond = 0 }) };
+        Assert.Throws<InvalidDataException>(() => module.Register(new ModuleBuilder(invalid, new TypeRegistry(8), new TypeRegistry(8))));
+    }
+
     private static ModuleManifest PublishLifecycle(string root)
     {
         var catalog = new PackageCatalog(root);

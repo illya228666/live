@@ -54,6 +54,6 @@ h2 { margin: 19px 0 8px; font-size: .9rem; font-weight: 650; }
   .datum + .datum { margin-top: 0; }
   h2 { margin-top: 10px; }
   .legend { display: flex; flex-wrap: wrap; gap: 0 8px; }
-  .focus-choice, .focus-reset { min-height: 42px; }
+  .focus-choice, .focus-reset { min-height: 44px; }
   .legend li { margin: 3px 0; }
 }

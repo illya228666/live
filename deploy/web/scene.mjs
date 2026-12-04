@@ -10,22 +10,12 @@ export function visibleAppearances(entity) {
   return styles.filter(style => style.visible && style.scale > 0 && style.alpha > 0);
 }
 
-export function legendItems(entities) {
-  const items = new Map();
-  for (const entity of entities) {
-    for (const style of visibleAppearances(entity)) {
-      if (style.label && !items.has(style.label)) items.set(style.label, style.color);
-    }
-  }
-  return [...items];
-}
-
 // An entity can have several layers (body, cargo glow, etc.). Count it once per label.
-export function legendCensus(entities) {
+export function legendCensus(visibleLayersByEntity) {
   const entries = new Map();
-  for (const entity of entities) {
+  for (const appearances of visibleLayersByEntity) {
     const labels = new Set();
-    for (const { label, color } of visibleAppearances(entity)) {
+    for (const { label, color } of appearances) {
       if (!label || labels.has(label)) continue;
       labels.add(label);
       const current = entries.get(label);

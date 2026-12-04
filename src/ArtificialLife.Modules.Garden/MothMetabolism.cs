@@ -2,12 +2,12 @@ using ArtificialLife.Core;
 
 namespace ArtificialLife.Modules.Garden;
 
-internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state)
+internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state, double maintenancePerSecond)
 {
     internal const double BodyMass = 0.065, InitialReserve = 0.09, OffspringReserve = 0.035;
     private const double ReserveCapacity = 0.16, BirthThreshold = 0.145, UrgentReserve = 0.035;
-    private const double BasalCostPerSecond = 0.001, NormalMeal = 0.014;
-    private const double FlightCostPerUnit = 0.0001;
+    internal const double DefaultMaintenancePerSecond = 0.001;
+    private const double FlightCostPerUnit = 0.0001, NormalMeal = 0.014;
     private readonly SoilExchange? soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState)
         ? new SoilExchange(soilState, world.Options) : null;
 
@@ -22,7 +22,7 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state)
         if (data.Read<double>("reserve") < UrgentReserve)
             Eat(data, UrgentReserve - data.Read<double>("reserve"));
         double reserve = data.Read<double>("reserve");
-        double bill = BasalCostPerSecond * elapsed;
+        double bill = maintenancePerSecond * elapsed;
         double paid = Math.Min(reserve, bill);
         data.Write("reserve", reserve - paid);
         Account("metabolicWaste", paid);

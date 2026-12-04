@@ -1,0 +1,30 @@
+{
+  "project": "ArtificialLife.Modules.WaterCycle.csproj",
+  "testClasses": ["ArtificialLife.Tests.WaterCycleTests"],
+  "packages": [
+    {
+      "manifest": {
+        "id": "water-cycle", "version": "1.0.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "entryType": "ArtificialLife.Modules.WaterCycle.RuntimeWaterCycle",
+        "provides": ["water-cycle"],
+        "schemas": {"water-cycle.ground": 1, "water-cycle.cloud": 1}, "stateSchemaVersion": 1,
+        "settings": {},
+        "visuals": [
+          {"key": "wet-ground", "component": "water-cycle.ground", "layer": 4, "color": "216fe8",
+           "browser": {"primitive": "glow", "only": true},
+           "bindings": [{"property": "alpha", "component": "water-cycle.ground", "field": "wetness", "scale": 1.35, "offset": -0.36},
+                        {"property": "size", "component": "water-cycle.ground", "field": "width"}]},
+          {"key": "rainlight", "component": "water-cycle.cloud", "layer": 8, "color": "00ddf8",
+           "browser": {"primitive": "glow", "only": true},
+           "bindings": [{"property": "alpha", "component": "water-cycle.cloud", "field": "rain", "scale": 8},
+                        {"property": "size", "component": "water-cycle.cloud", "field": "width"}]},
+          {"key": "rain-streaks", "component": "water-cycle.cloud", "layer": 9, "color": "58f5ff",
+           "sprite": "assets/rain-streaks.png", "browser": {"label": "Дождь", "primitive": "disc", "only": true},
+           "bindings": [{"property": "alpha", "component": "water-cycle.cloud", "field": "rain", "scale": 12},
+                        {"property": "size", "component": "water-cycle.cloud", "field": "width"}]}
+        ]
+      },
+      "files": {"assets/rain-streaks.png": "assets/rain-streaks.png"}
+    }
+  ]
+}

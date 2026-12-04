@@ -9,7 +9,7 @@ public sealed class RuntimeFlora : IRuntimeModule
     private const string InheritedCap = "dispersalMaximumPlants";
     private int maximumPlants;
     private bool heritableDispersal, useInheritedCap;
-    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds;
+    private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
 
     public void Register(ModuleBuilder builder)
     {
@@ -19,6 +19,13 @@ public sealed class RuntimeFlora : IRuntimeModule
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
         seedIntervalSeconds = builder.Settings.Number("seedIntervalSeconds", 24);
+        crowdingRadius = builder.Settings.Number("crowdingRadius", FloraHabitat.CrowdingRadius);
+        seedSpacing = builder.Settings.Number("seedSpacing", FloraHabitat.Spacing);
+        competitionRampSeconds = builder.Settings.Number("competitionRampSeconds", 0);
+        if (!double.IsFinite(competitionRampSeconds) || competitionRampSeconds < 0 ||
+            !double.IsFinite(crowdingRadius) || crowdingRadius <= 0 ||
+            !double.IsFinite(seedSpacing) || seedSpacing <= 0)
+            throw new InvalidDataException("Invalid flora spacing settings.");
         if (maximumPlants < 1 || !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
             !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
             !double.IsFinite(seedIntervalSeconds) || seedIntervalSeconds <= 0)
@@ -45,11 +52,43 @@ public sealed class RuntimeFlora : IRuntimeModule
                 KeyValuePair.Create("foodSpawned", frame.ModuleState.TryGetValue("food", out var food) ? (double)food.Read<long>("spawned") : 0) };
         });
         if (heritableDispersal) builder.Metrics.Add(FloraDispersal.Measure);
+        if (builder.Settings.Boolean("habitatDiagnostics"))
+            builder.Metrics.Add(frame =>
+            {
+                var state = frame.ModuleState["flora"];
+                int cap = useInheritedCap ? state.Read(InheritedCap, maximumPlants) : maximumPlants;
+                return FloraHabitat.Measure(frame, growthPerSecond, maintenancePerSecond, seedSpacing,
+                    state.Read("activeCrowdingRadius", crowdingRadius), heritableDispersal, cap);
+            });
+        if (competitionRampSeconds > 0) builder.Metrics.Add(frame => [
+            KeyValuePair.Create("activeCrowdingRadius", frame.ModuleState["flora"].Read("activeCrowdingRadius", crowdingRadius))
+        ]);
     }
 
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("flora");
+        if (previous is not null && competitionRampSeconds > 0)
+        {
+            var prior = new RuntimeSettings(previous.Settings);
+            double oldTarget = prior.Number("crowdingRadius", FloraHabitat.CrowdingRadius);
+            double oldDuration = prior.Number("competitionRampSeconds", 0);
+            if (oldTarget != crowdingRadius || oldDuration != competitionRampSeconds)
+            {
+                // Begin at the actual current radius, including an upgrade mid-transition.
+                // A code/diagnostic upgrade with unchanged rules must not restart that transition.
+                double from = state.Read("activeCrowdingRadius", oldTarget);
+                state.Write("crowdingRampStartAge", world.Age);
+                state.Write("crowdingRampFrom", from);
+                state.Write("activeCrowdingRadius", from);
+            }
+        }
+        else
+        {
+            state.Values.Remove("crowdingRampStartAge");
+            state.Values.Remove("crowdingRampFrom");
+            state.Values.Remove("activeCrowdingRadius");
+        }
         if (!heritableDispersal) return;
         if (useInheritedCap && previous is not null)
         {
@@ -68,6 +107,16 @@ public sealed class RuntimeFlora : IRuntimeModule
         double dt = world.Options.TimeStep;
         var state = world.State("flora");
         var soil = world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState) ? new SoilExchange(soilState, world.Options) : null;
+        double activeCrowdingRadius = crowdingRadius;
+        if (competitionRampSeconds > 0 && state.Values.ContainsKey("crowdingRampStartAge"))
+        {
+            double elapsed = (world.Age - state.Read<long>("crowdingRampStartAge")) * dt;
+            double blend = Math.Clamp(elapsed / competitionRampSeconds, 0, 1);
+            double from = state.Read<double>("crowdingRampFrom");
+            activeCrowdingRadius = from + (crowdingRadius - from) * blend;
+            if (state.Read("activeCrowdingRadius", crowdingRadius) != activeCrowdingRadius)
+                state.Write("activeCrowdingRadius", activeCrowdingRadius);
+        }
         // Calculate crowding from the same initial plants for everyone, including neighbors dying this step.
         foreach (var plant in plants)
         {
@@ -75,11 +124,10 @@ public sealed class RuntimeFlora : IRuntimeModule
             double heat = emitters.Sum(e =>
             {
                 var emitter = e.Require("temperature.emitter");
-                double distance = plant.Position.DistanceTo(e.Position), radius = emitter.Read<double>("radius");
-                return emitter.Read<double>("strength") * Math.Exp(-distance * distance / (2 * radius * radius));
+                return FloraHabitat.HeatAt(plant.Position, e.Position, emitter.Read<double>("strength"), emitter.Read<double>("radius"));
             });
-            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < 7);
-            double suitability = Math.Clamp(1 - heat / 32, 0.05, 1) / (1 + neighbors * 0.3);
+            int neighbors = plants.Count(e => e.Id != plant.Id && e.Position.DistanceTo(plant.Position) < activeCrowdingRadius);
+            double suitability = FloraHabitat.Suitability(heat, neighbors);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
@@ -117,14 +165,14 @@ public sealed class RuntimeFlora : IRuntimeModule
             var data = plant.Require(Plant);
             double biomass = grownBiomass;
             double remaining = data.Read<double>("seedInSeconds") - dt;
-            if (biomass >= 0.85 && remaining <= 0 && count < cap)
+            if (biomass >= FloraHabitat.MatureMass && remaining <= 0 && count < cap)
             {
                 double angle = world.Random("flora") * Math.Tau;
                 double sample = world.Random("flora");
                 var dispersal = heritableDispersal ? FloraDispersal.Read(data) : default;
                 double distance = heritableDispersal ? dispersal.Distance(sample) : 6 + sample * 8;
                 var position = new Position(plant.Position.X + Math.Cos(angle) * distance, plant.Position.Y + Math.Sin(angle) * distance);
-                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= 5))
+                if (world.Contains(position) && world.Entities.All(e => !e.Components.ContainsKey(Plant) || e.Position.DistanceTo(position) >= seedSpacing))
                 {
                     var seed = world.CreateEntity(position);
                     seed.Components["food.apple"] = new();
