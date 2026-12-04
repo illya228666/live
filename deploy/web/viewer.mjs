@@ -1,4 +1,4 @@
-import { compatible, legendItems, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
+import { compatible, focusOpacity, intensity, legendCensus, mapLayers, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
 
 const canvas = document.querySelector("#world");
 const context = canvas.getContext("2d");
@@ -9,6 +9,8 @@ const age = document.querySelector("#age");
 const count = document.querySelector("#count");
 const legend = document.querySelector("#legend");
 const last = document.querySelector("#last-observation");
+const focusReset = document.querySelector("#focus-reset");
+const focusNote = document.querySelector("#focus-note");
 const numbers = new Intl.NumberFormat("ru");
 const time = new Intl.DateTimeFormat("ru", { timeStyle: "medium" });
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -24,23 +26,174 @@ let scheduled = 0;
 let pending = false;
 let surface = { width: 0, height: 0 };
 let groundSize = "";
-let legendKey = "";
+const legendNodes = new Map();
+let focus = "";
+let legendSerial = 0;
+let appearancesById = new Map();
+const modes = document.querySelector("#map-modes");
+const layerKey = document.querySelector("#layer-key");
+const layerTitle = document.querySelector("#layer-title");
+const layerDescription = document.querySelector("#layer-description");
+const layerScale = document.querySelector("#layer-scale");
+const layerRange = document.querySelector("#layer-range");
+const layerEmpty = document.querySelector("#layer-empty");
+const tileCanvas = document.createElement("canvas");
+const tile = tileCanvas.getContext("2d");
+const rangeNumbers = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
+const worldMode = { id: "world", label: "Мир", color: "#b7dca7" };
+const modeButtons = new Map();
+let selected = "world";
+let layers = new Map();
+let paintedGrid = null;
+let layerMarkers = new Map();
 
-function updateLegend(entities) {
-  const entries = legendItems(entities);
-  const key = JSON.stringify(entries);
-  if (legendKey === key) return;
-  legendKey = key;
-  legend.replaceChildren(...entries.map(([name, color]) => {
-    const entry = document.createElement("li");
-    const dot = document.createElement("span");
-    dot.className = "mark";
-    dot.setAttribute("aria-hidden", "true");
-    dot.style.backgroundColor = color;
-    entry.append(dot, document.createTextNode(name));
-    return entry;
-  }));
+function updateModes() {
+  const active = layers.get(selected);
+  if (!active && selected !== "world") {
+    const focused = document.activeElement === modeButtons.get(selected);
+    selected = "world";
+    if (focused) modeButtons.get(selected)?.focus({ preventScroll: true });
+  }
+  for (const [id, button] of modeButtons) {
+    if (id === "world" || layers.has(id)) continue;
+    button.remove();
+    modeButtons.delete(id);
+  }
+  for (const { id, label, color } of [worldMode, ...layers.values()]) {
+    const button = modeButtons.get(id) ?? document.createElement("button");
+    if (!modeButtons.has(id)) {
+      button.type = "button";
+      button.dataset.mode = id;
+      button.setAttribute("aria-controls", "world");
+      modes.append(button);
+      modeButtons.set(id, button);
+    }
+    if (button.textContent !== label) button.textContent = label;
+    button.style.setProperty("--mode-color", color);
+    button.setAttribute("aria-pressed", String(selected === id));
+  }
+  layerKey.hidden = !active;
+  layerMarkers = new Map();
+  if (!active) return;
+  layerTitle.textContent = active.label;
+  layerDescription.textContent = active.description;
+  layerScale.hidden = !active.grid;
+  layerKey.style.setProperty("--layer-color", active.color);
+  if (active.grid) {
+    const range = rangeNumbers.format(active.minimum) + " – " + rangeNumbers.format(active.maximum) + " " + active.unit;
+    if (layerRange.textContent !== range) layerRange.textContent = range;
+  }
+  layerEmpty.hidden = !active.markers || active.markers.length > 0;
+  if (!layerEmpty.hidden) layerEmpty.textContent = "На текущем кадре нет отметок.";
+  for (const marker of active.markers ?? []) {
+    if (!layerMarkers.has(marker.entityId)) layerMarkers.set(marker.entityId, []);
+    layerMarkers.get(marker.entityId).push(marker);
+  }
 }
+modes.addEventListener("click", event => {
+  const button = event.target.closest("button[data-mode]");
+  if (button) { selected = button.dataset.mode; updateModes(); }
+});
+updateModes();
+
+function drawLayerGrid(layer, width, height) {
+  if (!layer?.grid) return;
+  const { columns, rows, values, smooth } = layer.grid;
+  if (paintedGrid !== layer) {
+    paintedGrid = layer;
+    tileCanvas.width = columns;
+    tileCanvas.height = rows;
+    const rgb = layer.color.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+    const pixels = tile.createImageData(columns, rows);
+    values.forEach((value, i) => {
+      const color = intensity(value, layer);
+      pixels.data.set([...rgb, Math.round(14 + color * 208)], i * 4);
+    });
+    tile.putImageData(pixels, 0, 0);
+  }
+  context.save();
+  context.imageSmoothingEnabled = smooth === true;
+  context.drawImage(tileCanvas, 0, 0, width, height);
+  if (!smooth) {
+    context.strokeStyle = "#13211e70";
+    context.beginPath();
+    for (let x = 1; x < columns; x++) { const at = x * width / columns; context.moveTo(at, 0); context.lineTo(at, height); }
+    for (let y = 1; y < rows; y++) { const at = y * height / rows; context.moveTo(0, at); context.lineTo(width, at); }
+    context.stroke();
+  }
+  context.restore();
+}
+
+function drawLayerMarker(marker, layer, x, y, markerScale) {
+  const weight = Math.sqrt(intensity(marker.value, layer));
+  const size = (4 + 8 * weight) * markerScale;
+  context.save();
+  context.translate(x, y);
+  context.globalAlpha = Math.min(1, marker.opacity) * (.63 + .37 * weight);
+  radialGlow(marker.color, size * 2.4);
+  context.strokeStyle = marker.color;
+  context.lineWidth = 1.4;
+  context.beginPath();
+  context.arc(0, 0, size, 0, Math.PI * 2);
+  context.stroke();
+  context.restore();
+}
+
+function updateFocus(next = "") {
+  focus = next;
+  for (const [name, { button }] of legendNodes)
+    button.setAttribute("aria-pressed", String(name === focus));
+  focusReset.setAttribute("aria-pressed", String(!focus));
+  focusNote.textContent = focus ? "В фокусе: " + focus : "Выбери вид, чтобы выделить его на карте.";
+}
+
+function updateLegend(entries) {
+  for (const [name, { entry, button }] of legendNodes) {
+    if (entries.has(name)) continue;
+    if (button === document.activeElement) focusReset.focus({ preventScroll: true });
+    entry.remove();
+    legendNodes.delete(name);
+  }
+  for (const [name, { color, count }] of entries) {
+    if (!legendNodes.has(name)) {
+      const entry = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "focus-choice";
+      button.dataset.label = name;
+      button.setAttribute("aria-pressed", String(name === focus));
+      const dot = document.createElement("span");
+      dot.className = "mark";
+      dot.setAttribute("aria-hidden", "true");
+      const title = document.createElement("span");
+      title.textContent = name;
+      const badge = document.createElement("span");
+      badge.className = "species-count";
+      // Live counts update several times per second. Keep button names stable for keyboards and readers.
+      badge.id = "species-count-" + ++legendSerial;
+      badge.setAttribute("aria-hidden", "true");
+      button.setAttribute("aria-describedby", badge.id);
+      button.append(dot, title, badge);
+      entry.append(button);
+      legend.append(entry);
+      legendNodes.set(name, { entry, button, dot, badge });
+    }
+    const { dot, badge } = legendNodes.get(name);
+    if (dot.dataset.color !== color) {
+      dot.style.backgroundColor = color;
+      dot.dataset.color = color;
+    }
+    const value = numbers.format(count);
+    if (badge.textContent !== value) badge.textContent = value;
+  }
+  if (focus && !entries.has(focus)) updateFocus();
+}
+
+legend.addEventListener("click", event => {
+  const button = event.target.closest("button[data-label]");
+  if (button) updateFocus(focus === button.dataset.label ? "" : button.dataset.label);
+});
+focusReset.addEventListener("click", () => updateFocus());
 
 function connectionStatus(state) {
   if (connection.dataset.state !== state) {
@@ -66,10 +219,13 @@ async function poll() {
       previous = same ? new Map(frame.entities.map(entity => [entity.id, entity])) : new Map();
       duration = same ? Math.max(POLL_MS, Math.min(500, new Date(next.observedAt) - new Date(frame.observedAt))) : POLL_MS;
       frame = next;
+      layers = mapLayers(next);
+      updateModes();
+      appearancesById = new Map(next.entities.map(entity => [entity.id, visibleAppearances(entity)]));
       started = performance.now();
       age.textContent = numbers.format(frame.age);
       count.textContent = numbers.format(frame.entities.length);
-      updateLegend(frame.entities);
+      updateLegend(legendCensus(appearancesById.values()));
       empty.hidden = true;
     }
     failures = 0;
@@ -170,22 +326,29 @@ function draw(now) {
   context.clip();
   paintGround(mapWidth, mapHeight);
   context.drawImage(ground, 0, 0, mapWidth, mapHeight);
+  const activeLayer = layers.get(selected);
+  drawLayerGrid(activeLayer, mapWidth, mapHeight);
   const renders = [];
+  const overlays = [];
   for (const entity of frame.entities) {
     const before = previous.get(entity.id);
     const current = position(entity, before, progress, Math.min(frame.width, frame.height) / 4);
     const x = current.x * unit;
     const y = current.y * unit;
-    for (const appearance of visibleAppearances(entity)) {
+    const appearances = appearancesById.get(entity.id);
+    for (const marker of layerMarkers.get(entity.id) ?? []) overlays.push({ marker, x, y });
+    const opacity = focusOpacity(appearances, focus);
+    for (const appearance of appearances) {
       const oldRotation = current === entity ? undefined : before?.appearance.find(item => item.key === appearance.key)?.rotation;
-      renders.push({ appearance, x, y, angle: rotation(oldRotation, appearance.rotation, progress) });
+      renders.push({ appearance, x, y, opacity, angle: rotation(oldRotation, appearance.rotation, progress) });
     }
   }
-  for (const { appearance, x, y, angle } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
+  for (const { appearance, x, y, opacity, angle } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
     context.save();
     context.translate(x, y);
     context.rotate(angle);
-    context.globalAlpha = appearance.alpha;
+    context.globalAlpha = appearance.alpha * opacity *
+      (activeLayer ? (appearance.primitive === "glow" ? .16 : .58) : 1);
     const sprite = spriteFor(appearance.sprite);
     const size = appearance.size == null ? null : appearance.size * unit * appearance.scale;
     if (appearance.primitive === "glow") {
@@ -202,6 +365,7 @@ function draw(now) {
     }
     context.restore();
   }
+  for (const { marker, x, y } of overlays) drawLayerMarker(marker, activeLayer, x, y, markerScale);
   context.restore();
 }
 

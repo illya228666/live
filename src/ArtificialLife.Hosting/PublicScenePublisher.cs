@@ -34,7 +34,7 @@ internal sealed class PublicScenePublisher(string directory)
             if (frame.HasAgent) entities.Add(Project(frame.Agent));
             var scene = new PublicScene(2, DateTimeOffset.UtcNow, live.Fault is null ? "running" : "faulted",
                 Environment.GetEnvironmentVariable("LIVE_WORLD_SESSION"), epoch, ++sequence, frame.Age, frame.Revision,
-                frame.Width, frame.Height, [.. entities]);
+                frame.Width, frame.Height, [.. entities], PublicMapLayers.Project(frame));
             // This replaceable projection needs atomic visibility but requires no durable checkpoint.
             PublishFile(Path.Combine(directory, "scene.json"), JsonSerializer.SerializeToUtf8Bytes(scene, ObservationProtocol.Json));
             if (changed)

@@ -39,6 +39,7 @@ public sealed class RuntimePollination : IRuntimeModule
     public void Migrate(RuntimeWorld world, ModuleManifest? previous)
     {
         var state = world.State("pollination");
+        state.Write("publishesRecentDeposits", true);
         if (state.Version == 1)
         {
             double initialCargo = 0;
@@ -178,7 +179,10 @@ public sealed class RuntimePollination : IRuntimeModule
                 state.Write("fertilizations", state.Read<long>("fertilizations") + 1);
                 state.Write("recoveryAdded", state.Read<double>("recoveryAdded") + added);
                 state.Write("cargoDeposited", state.Read<double>("cargoDeposited") + added);
-                target.Require(Bloom).Write("glow", 1.0);
+                var bloom = target.Require(Bloom);
+                bloom.Write("glow", 1.0);
+                bloom.Write("lastDepositAt", world.Time);
+                bloom.Write("lastDepositMass", added);
             }
             else if (cargo == 0 && biomass >= PickupBiomass)
             {
