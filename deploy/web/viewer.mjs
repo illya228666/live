@@ -90,6 +90,8 @@ const historyStatus = document.querySelector("#history-status");
 const historyEvents = document.querySelector("#history-events");
 const evolutionSummary = document.querySelector("#evolution-summary");
 const overlayButton = document.querySelector("#branch-overlay");
+const populationRegion = document.querySelector("#population-region");
+const populationSummary = document.querySelector("#population-summary");
 const historyPageSize = 256;
 const lineageCanvas = document.querySelector("#lineage");
 
@@ -189,6 +191,7 @@ function renderBranches() {
     button.addEventListener("click", () => chooseBranch(parent));
     branchDetails.append(button);
   }
+  if (branch.parents.length) renderComparison(branch);
   const table = document.createElement("ul");
   for (const gene of branch.reference) {
     const item = document.createElement("li");
@@ -208,6 +211,102 @@ function renderBranches() {
     " — " + p.Count).join(" · ");
   branchDetails.append(population);
 }
+
+function renderComparison(branch) {
+  const cards = document.createElement("div");
+  cards.className = "comparison-grid";
+  for (const parentId of branch.parents) {
+    const parent = branchRecords.find(r => r.id === parentId);
+    if (!parent) continue;
+    const card = document.createElement("div");
+    card.className = "comparison-card";
+    const title = document.createElement("h4");
+    title.textContent = parent.name + " → " + branch.name;
+    card.append(title);
+    const preview = document.createElement("canvas");
+    preview.width = 300; preview.height = 64;
+    preview.setAttribute("aria-label", "Эталонные части предка и потомка");
+    preview.setAttribute("role", "img");
+    card.append(preview);
+    const ctx = preview.getContext("2d");
+    const maximum = Math.max(1, ...(parent.parts ?? []).map(p => p.size), ...(branch.parts ?? []).map(p => p.size));
+    for (const [parts, center] of [[parent.parts ?? [], 75], [branch.parts ?? [], 225]]) {
+      ctx.save(); ctx.translate(center, 32);
+      for (const [index, part] of parts.filter(p => p.size > 0).entries()) {
+        const radius = 14 * Math.sqrt(part.size / maximum);
+        const angle = index * 2.4;
+        const x = part.attachment ? 14 * Math.cos(angle) : 0;
+        const y = part.attachment ? 14 * Math.sin(angle) : 0;
+        ctx.fillStyle = ({ wing: "#e9c78a", leaf: "#a2ca79", root: "#a08056", stem: "#7d9d64", leg: "#a98b71" })[part.kind] ?? "#a9b5a1";
+        ctx.beginPath(); ctx.ellipse(x, y, radius * 1.35, Math.max(1, radius * .7), angle, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.fillStyle = "#b7cbbf"; ctx.font = "16px system-ui"; ctx.textAlign = "center"; ctx.fillText("→", 150, 37);
+    for (const gene of branch.reference) {
+      const old = parent.reference.find(g => g.key === gene.key);
+      if (!old || old.first !== gene.first || old.second !== gene.second) {
+        const line = document.createElement("p");
+        line.textContent = traitLabel(gene.key) + " · " + (old ? traitNumbers.format(old.expressed) : "—") + " → " + traitNumbers.format(gene.expressed);
+        card.append(line);
+      }
+    }
+    for (const part of branch.parts ?? []) {
+      const old = parent.parts?.find(p => p.key === part.key);
+      if (!old || old.size !== part.size || old.attachment !== part.attachment || old.conductance !== part.conductance) {
+        const line = document.createElement("p");
+        line.textContent = traitLabel(part.kind) + " · " + (old ? traitNumbers.format(old.size) : "добавлено") + " → " + traitNumbers.format(part.size);
+        card.append(line);
+      }
+    }
+    for (const old of parent.parts ?? []) if (!(branch.parts ?? []).some(p => p.key === old.key)) {
+      const line = document.createElement("p"); line.textContent = traitLabel(old.kind) + " · утрачено"; card.append(line);
+    }
+    cards.append(card);
+  }
+  branchDetails.append(cards);
+}
+
+function renderPopulations() {
+  const evolution = frame?.evolution;
+  if (!evolution) return;
+  const previousRegion = populationRegion.value;
+  if (populationRegion.options.length !== evolution.columns * evolution.rows + 1) {
+    populationRegion.replaceChildren(new Option("Весь мир", ""));
+    for (let y = 0; y < evolution.rows; y++) for (let x = 0; x < evolution.columns; x++)
+      populationRegion.add(new Option("Область " + (x + 1) + "/" + (y + 1), x + "," + y));
+    populationRegion.value = previousRegion;
+  }
+  const values = new Map();
+  for (const p of evolution.populations ?? []) {
+    if (populationRegion.value && populationRegion.value !== p.X + "," + p.Y) continue;
+    if (!values.has(p.Species)) values.set(p.Species, new Map());
+    const counts = values.get(p.Species);
+    counts.set(p.Branch, (counts.get(p.Branch) ?? 0) + p.Count);
+  }
+  populationSummary.replaceChildren();
+  for (const [species, counts] of values) {
+    const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+    const row = document.createElement("div"); row.className = "population-species";
+    const name = document.createElement("span"); name.textContent = species + " · " + total;
+    const distribution = document.createElement("div");
+    const bar = document.createElement("div"); bar.className = "population-bar";
+    const legend = document.createElement("div"); legend.className = "population-legend";
+    const labels = [];
+    for (const [id, n] of counts) {
+      const percentage = 100 * n / total;
+      const segment = document.createElement("span");
+      segment.style.flexBasis = percentage + "%";
+      segment.style.background = branchStyle(id).color;
+      bar.append(segment);
+      labels.push((branchRecords.find(b => b.id === id)?.name ?? id) + " · " + rangeNumbers.format(percentage) + "%");
+    }
+    legend.textContent = labels.join(" · ");
+    distribution.append(bar, legend); row.append(name, distribution); populationSummary.append(row);
+  }
+  if (!values.size) populationSummary.textContent = "Нет живых популяций в области";
+}
+populationRegion.addEventListener("change", renderPopulations);
 
 async function readHistory() {
   const version = evolutionVersion;
@@ -289,6 +388,7 @@ async function updateEvolution(next) {
     if (request !== branchRequest) return;
     branchRecords = branches;
     renderBranches();
+    renderPopulations();
     if (changed) readHistory();
   } catch { }
 }
@@ -490,6 +590,7 @@ async function poll() {
       previous = same ? new Map(frame.entities.map(entity => [entity.id, entity])) : new Map();
       duration = same ? Math.max(POLL_MS, Math.min(500, new Date(next.observedAt) - new Date(frame.observedAt))) : POLL_MS;
       frame = next;
+      renderPopulations();
       void updateEvolution(next.evolution);
       layers = mapLayers(next);
       updateModes();
@@ -633,6 +734,20 @@ function draw(now) {
   context.clip();
   paintGround(mapWidth, mapHeight);
   context.drawImage(ground, 0, 0, mapWidth, mapHeight);
+  if (evolutionOverlay && frame.evolution) {
+    const cellWidth = mapWidth / frame.evolution.columns, cellHeight = mapHeight / frame.evolution.rows;
+    if (populationRegion.value) {
+      const [x, y] = populationRegion.value.split(",").map(Number);
+      context.fillStyle = "rgba(155,229,210,.13)";
+      context.fillRect(x * cellWidth, y * cellHeight, cellWidth, cellHeight);
+    }
+    context.strokeStyle = "rgba(180,220,200,.3)";
+    context.lineWidth = .8;
+    context.beginPath();
+    for (let x = 1; x < frame.evolution.columns; x++) { context.moveTo(x * cellWidth, 0); context.lineTo(x * cellWidth, mapHeight); }
+    for (let y = 1; y < frame.evolution.rows; y++) { context.moveTo(0, y * cellHeight); context.lineTo(mapWidth, y * cellHeight); }
+    context.stroke();
+  }
   const activeLayer = layers.get(selected);
   drawLayerGrid(activeLayer, mapWidth, mapHeight);
   const renders = [];
@@ -690,9 +805,11 @@ function draw(now) {
     context.beginPath();
     if (style.shape === 0) context.arc(0, evolutionOverlay ? 0 : -5, size, 0, Math.PI * 2);
     else if (style.shape === 1) context.rect(-size, -size, size * 2, size * 2);
-    else {
+    else if (style.shape === 2) {
       context.moveTo(0, -size); context.lineTo(size, 0);
       context.lineTo(0, size); context.lineTo(-size, 0); context.closePath();
+    } else {
+      context.moveTo(0, -size); context.lineTo(size, size); context.lineTo(-size, size); context.closePath();
     }
     if (evolutionOverlay) context.stroke(); else context.fill();
     context.restore();

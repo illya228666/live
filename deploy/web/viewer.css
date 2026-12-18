@@ -59,6 +59,18 @@ h2 { margin: 19px 0 8px; font-size: .9rem; font-weight: 650; }
 .evolution-panel button:disabled { opacity: .5; cursor: default; }
 .branch-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .branch-list .branch-button { border-inline-start: 4px solid var(--branch-color); text-align: start; }
+.population-controls { padding: 10px 0; border-top: 1px solid #365249; font-size: .84rem; }
+.population-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.population-summary { display: grid; gap: 10px; margin-top: 10px; }
+.population-species { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(95px, 3fr); gap: 8px; align-items: start; }
+.population-bar { display: flex; width: 100%; height: 8px; border-radius: 6px; overflow: hidden; background: #223b31; margin: 3px 0; }
+.population-bar span { height: 100%; }
+.population-legend { color: #b7cbbf; font-size: .77rem; }
+.comparison-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); gap: 10px; margin: 12px 0; }
+.comparison-card { border: 1px solid #365249; border-radius: 7px; padding: 10px; }
+.comparison-card h4 { margin: 0 0 6px; font-size: .86rem; }
+.comparison-card p { margin: 3px 0; color: #b7cbbf; }
+.comparison-card canvas { width: 100%; height: 64px; background: #101f1b; border-radius: 5px; }
 .lineage-frame { overflow-x: auto; margin: 8px 0 16px; border: 1px solid #365249; background: #101f1b; border-radius: 8px; }
 #lineage { min-width: 430px; height: auto; }
 #branch-details { font-size: .85rem; }

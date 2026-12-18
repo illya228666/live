@@ -3,7 +3,8 @@ export const POLL_MS = 250;
 export function branchStyle(id) {
   const colors = ["#9be5d2", "#f6ad85", "#d0b1fa", "#f3d37e", "#8dc1ff", "#ef9fca"];
   const value = Number(id) - 1;
-  return { color: colors[value % colors.length], shape: Math.floor(value / colors.length) % 4 };
+  return { color: value < colors.length ? colors[value] :
+    "hsl(" + ((value * 137.508) % 360).toFixed(2) + " 75% 72%)", shape: Math.floor(value / colors.length) % 4 };
 }
 
 const marker = Object.freeze({
