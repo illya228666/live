@@ -229,6 +229,12 @@
           "ArtificialLife.Core": "[1.0.0, )"
         }
       },
+      "artificiallife.modules.evolution": {
+        "type": "Project",
+        "dependencies": {
+          "ArtificialLife.Core": "[1.0.0, )"
+        }
+      },
       "artificiallife.modules.hunger": {
         "type": "Project",
         "dependencies": {

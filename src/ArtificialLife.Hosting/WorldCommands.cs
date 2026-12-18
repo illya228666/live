@@ -306,7 +306,8 @@ public static class WorldCommands
         string? observationCopy = a.GetValueOrDefault("--observation-copy");
         bool observationCopyFailed = false;
         var publicScene = a.TryGetValue("--scene-directory", out var sceneDirectory)
-            ? new PublicScenePublisher(Path.GetFullPath(sceneDirectory)) : null;
+            ? new PublicScenePublisher(Path.GetFullPath(sceneDirectory), observationCopy is null ? null :
+                Path.Combine(Path.GetDirectoryName(Path.GetFullPath(observationCopy))!, "evolution")) : null;
         double nextScene = 0;
         var captures = new Dictionary<string, Task>();
         void Complete(string file, WorldCommand command, bool accepted, string message, string? artifact = null)

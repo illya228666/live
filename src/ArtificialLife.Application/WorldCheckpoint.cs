@@ -5,7 +5,10 @@ using ArtificialLife.Core;
 namespace ArtificialLife.Application;
 
 public sealed record WorldSave(int FormatVersion, RuntimeOptions Options, RuntimeWorld World, long Revision,
-    double LastReward, string[] ObservationKeys, string[] ActionKeys, ModuleManifest[] Modules);
+    double LastReward, string[] ObservationKeys, string[] ActionKeys, ModuleManifest[] Modules,
+    EvolutionArchiveSegment[]? EvolutionArchive = null);
+
+public sealed record EvolutionArchiveSegment(long First, int Count, string Sha256);
 
 /// <summary>Complete physical state; controller optimizer/replay are deliberately not part of this format.</summary>
 public static class WorldCheckpoint
@@ -24,7 +27,8 @@ public static class WorldCheckpoint
             if (!RuntimeSession.SameLogic(package.Manifest, manifest with { Settings = package.Manifest.Settings })) throw new InvalidDataException("Package changed during checkpoint.");
         }
         var options = session.Options with { PackageRoot = "packages", Packages = session.Packages.Select(p => new PackageReference(p.Id, p.Version)).ToArray(), Settings = session.Packages.ToDictionary(p => p.Id, p => p.Settings.Clone()) };
-        var save = new WorldSave(1, options, world, session.Revision, session.LastReward, session.ObservationKeys.ToArray(), session.ActionKeys.ToArray(), session.Packages.ToArray());
+        var archive = WriteEvolutionArchive(path, world.EvolutionHistory);
+        var save = new WorldSave(1, options, world, session.Revision, session.LastReward, session.ObservationKeys.ToArray(), session.ActionKeys.ToArray(), session.Packages.ToArray(), archive);
         string file = Path.Combine(path, "world.json");
         Atomic(file, save);
         Atomic(Path.Combine(path, "checksum.json"), Hash(file));
@@ -54,7 +58,31 @@ public static class WorldCheckpoint
             if (JsonSerializer.Serialize(expected) != JsonSerializer.Serialize(actual with { Settings = expected.Settings }) || !options.Settings.TryGetValue(expected.Id, out var settings) || settings.GetRawText() != expected.Settings.GetRawText()) throw new InvalidDataException("World module mismatch.");
         }
         if ((options.Mode == RuntimeMode.WorldOnly) == save.World.HasAgent || JsonSerializer.Serialize(options.World) != JsonSerializer.Serialize(save.World.Options)) throw new InvalidDataException("World options mismatch.");
+        long sequence = 1;
+        foreach (var segment in save.EvolutionArchive ?? [])
+        {
+            string archivePath = Path.Combine(path, "evolution", segment.First + ".json");
+            if (segment.First != sequence || Hash(archivePath) != segment.Sha256)
+                throw new InvalidDataException("Evolution archive checksum or sequence mismatch.");
+            var events = JsonSerializer.Deserialize<EvolutionEvent[]>(File.ReadAllText(archivePath), PackageCatalog.Json)
+                ?? throw new InvalidDataException("Empty evolution archive segment.");
+            if (events.Length != segment.Count || events.Any(e => e.Number != sequence++))
+                throw new InvalidDataException("Evolution archive event sequence mismatch.");
+            save.World.EvolutionHistory.AddRange(events);
+        }
         return save with { Options = options };
+    }
+
+    private static EvolutionArchiveSegment[] WriteEvolutionArchive(string path, List<EvolutionEvent> history)
+    {
+        var result = new List<EvolutionArchiveSegment>();
+        foreach (var events in history.Chunk(4096))
+        {
+            string file = Path.Combine(path, "evolution", events[0].Number + ".json");
+            Atomic(file, events);
+            result.Add(new(events[0].Number, events.Length, Hash(file)));
+        }
+        return [.. result];
     }
     public static RuntimeSession Open(string directory, IAgentController? controller = null)
     {

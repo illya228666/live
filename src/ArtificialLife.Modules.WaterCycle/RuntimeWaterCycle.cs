@@ -15,6 +15,13 @@ public sealed class RuntimeWaterCycle : IRuntimeModule
         builder.Components.Add(new(Ground, 1, (_, _) => false, (_, _, _) => { }));
         builder.Components.Add(new(Cloud, 1, (_, _) => false, (_, _, _) => { }));
         builder.Systems.Add(new(Id + ".exchange", Exchange, []));
+        double mutationSensitivity = builder.Settings.Number("mutationSensitivity", .5);
+        builder.MutationInfluences.Add(new("water", (world, position) =>
+        {
+            var nearest = world.Entities.Where(e => e.Components.ContainsKey(Ground))
+                .MinBy(e => e.Position.DistanceTo(position));
+            return nearest is null ? 1 : 1 + mutationSensitivity * Math.Abs(nearest.Require(Ground).Read<double>("wetness") - InitialWetness);
+        }));
         builder.Metrics.Add(Measure);
     }
 

@@ -16,6 +16,9 @@ public sealed class RuntimeTemperature : IRuntimeModule
             SensorDistance = s.Number("sensorDistance", 3), DriveScale = s.Number("driveScale", 6), ComfortHalfWidth = s.Number("comfortHalfWidth", 1)
         };
         options.Validate();
+        double mutationSensitivity = s.Number("mutationSensitivity", .02);
+        builder.MutationInfluences.Add(new("temperature", (world, position) =>
+            1 + mutationSensitivity * Math.Abs(Environment(world, position) - options.Ambient)));
         int body = builder.Observations.Register("temperature.body.v1");
         int sensor = builder.Observations.Register("temperature.sensor.v1");
         builder.Observations.Register("vision.appearance.disc.v1");

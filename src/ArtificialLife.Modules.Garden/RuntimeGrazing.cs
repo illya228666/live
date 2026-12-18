@@ -13,8 +13,17 @@ public sealed class RuntimeGrazing : IRuntimeModule
 
     public void Register(ModuleBuilder builder)
     {
+        builder.PhysicalParts.Add(new("animal-body", "Туловище", "body", "#9d8064", Fibres: 1));
+        builder.PhysicalParts.Add(new("leg", "Опора", "leg", "#a98b71", Support: 1 / .3));
         nutrientReturnFraction = builder.Settings.Number("nutrientReturnFraction", 0);
         boarLifecycle = builder.Settings.Boolean("boarLifecycle");
+        if (boarLifecycle) builder.Organisms.Add(new("Кабан", BoarLifecycle.CreateFounder, (world, entity, amount) =>
+        {
+            var life = entity.Require(BoarLifecycle.Component);
+            life.Write("bodyMass", life.Read<double>("bodyMass") + amount);
+            var state = world.State(Id);
+            state.Write("founderMass", state.Read<double>("founderMass") + amount);
+        }, animal => animal.Require(BoarLifecycle.Component).Read<double>("bodyMass")));
         if (!double.IsFinite(nutrientReturnFraction) || nutrientReturnFraction is < 0 or > 1)
             throw new InvalidDataException("Grazing nutrientReturnFraction must be between 0 and 1.");
         builder.Components.Add(new(Grazer, 1, (_, e) => e.Components.ContainsKey("wildlife.boar"), (_, _, data) =>

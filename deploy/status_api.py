@@ -8,11 +8,13 @@ import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from release_lib import REPOSITORY, TAG
 
 OBSERVATION = Path(os.getenv("LIVE_OBSERVATION", "/var/lib/live-observation/world.json"))
 SCENE = Path(os.getenv("LIVE_SCENE_DIRECTORY", "/run/live-scene"))
+EVOLUTION = Path(os.getenv("LIVE_EVOLUTION_DIRECTORY", str(OBSERVATION.parent / "evolution")))
 WEB = Path(os.getenv("LIVE_WEB_DIRECTORY", "/opt/live/host/current/web"))
 WAKE = Path(os.getenv("LIVE_WAKE", "/run/live-inbox/reconcile"))
 ALLOWED = {"127.0.0.1", os.getenv("LIVE_TUNNEL_IP", "192.168.178.71")}
@@ -24,6 +26,43 @@ WEB_FILES = {
     "/viewer/scene.mjs": ("scene.mjs", "text/javascript; charset=utf-8"),
 }
 SPRITE_ROUTE = re.compile(r"/api/scene/sprites/([0-9a-f]{64}\.(png|webp))")
+EVOLUTION_ROUTE = re.compile(r"/api/evolution/([0-9a-f]{32})/(branches|[0-9]+)")
+EVOLUTION_QUERY = re.compile(r"/api/evolution/([0-9a-f]{32})/events")
+
+
+def evolution_events(directory, params):
+    def value(key, default=""):
+        return params.get(key, [default])[0]
+    after = max(0, int(value("after", "0")))
+    through = max(after, int(value("through", str(2**63 - 1))))
+    limit = min(256, max(1, int(value("limit", "100"))))
+    branch = value("branch")
+    kind = value("kind")
+    start = int(value("from", "0"))
+    end = int(value("to", str(2**63 - 1)))
+    property_filter = value("property").casefold()
+    files = sorted((p for p in directory.glob("*.json") if p.stem.isdigit()),
+                   key=lambda p: int(p.stem))
+    events = []
+    cursor = after
+    for path in files:
+        if int(path.stem) + 256 <= after:
+            continue
+        for event in json.loads(path.read_text(encoding="utf-8")):
+            number = event["number"]
+            if number <= after or number > through:
+                continue
+            cursor = number
+            if branch and int(branch) not in event["branches"]:
+                continue
+            if kind and event["kind"] != kind and not (kind == "mutation" and event["kind"] == "branch-mutation"):
+                continue
+            if not start <= event["age"] <= end or property_filter not in (event.get("property") or "").casefold():
+                continue
+            events.append(event)
+            if len(events) == limit:
+                return {"events": events, "next": cursor, "through": through}
+    return {"events": events, "next": None, "through": through}
 
 
 def world_status(path):
@@ -111,7 +150,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             super().log_request(code, size)
 
     def do_GET(self):
-        if self.path in WEB_FILES and (self.path != "/" or (WEB / "index.html").is_file()):
+        parsed = urlsplit(self.path)
+        if query := EVOLUTION_QUERY.fullmatch(parsed.path):
+            try:
+                self.reply(200, evolution_events(EVOLUTION / query[1], parse_qs(parsed.query)))
+            except (OSError, ValueError, TypeError):
+                self.reply(400)
+        elif self.path in WEB_FILES and (self.path != "/" or (WEB / "index.html").is_file()):
             file, kind = WEB_FILES[self.path]
             self.file_response(WEB / file, kind)
         elif self.path in ("/", "/api/world"):
@@ -121,6 +166,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         elif (sprite := SPRITE_ROUTE.fullmatch(self.path)):
             self.file_response(SCENE / "sprites" / sprite[1], "image/" + sprite[2],
                                "public, max-age=31536000, immutable")
+        elif (history := EVOLUTION_ROUTE.fullmatch(self.path)):
+            self.file_response(EVOLUTION / history[1] / (history[2] + ".json"), "application/json")
         else:
             self.reply(404)
 

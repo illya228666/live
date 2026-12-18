@@ -10,14 +10,31 @@ public sealed class RuntimeFlora : IRuntimeModule
     private int maximumPlants, initialPlantCount;
     private bool heritableDispersal, useInheritedCap, resourceGrowth;
     private double growthPerSecond, maintenancePerSecond, seedIntervalSeconds, crowdingRadius, seedSpacing, competitionRampSeconds;
-    private double rootRadius, canopyShadeStrength, canopyRampSeconds;
+    private double rootRadius, canopyShadeStrength, canopyRampSeconds, initialPlantMass;
 
     public void Register(ModuleBuilder builder)
     {
+        builder.PhysicalParts.Add(new("stem", "Стебель", "stem", "#7d9d64", Fibres: .15));
+        builder.PhysicalParts.Add(new("root", "Корень", "root", "#a08056", Absorption: 1 / .3));
+        builder.PhysicalParts.Add(new("leaf", "Лист", "leaf", "#a2ca79", Surface: 1 / .4));
+        builder.Organisms.Add(new("Растение", (world, position) =>
+        {
+            var plant = CreatePlantEntity(world, position);
+            InitializePlant(plant.Components[Plant] = new(), .2, seedIntervalSeconds);
+            GardenEvolution.Plant(world, plant);
+            return plant;
+        }, (world, plant, amount) =>
+        {
+            var data = plant.Require(Plant);
+            data.Write("biomass", data.Read<double>("biomass") + amount);
+            var state = world.State("flora");
+            state.Write("interventionMass", state.Read<double>("interventionMass") + amount);
+        }, plant => plant.Require(Plant).Read<double>("biomass")));
         heritableDispersal = builder.Settings.Boolean("heritableDispersal");
         maximumPlants = builder.Settings.Integer("maximumPlants", heritableDispersal ? int.MaxValue : 48);
         useInheritedCap = heritableDispersal && builder.Settings.Integer("maximumPlants", 0) == 0;
         initialPlantCount = builder.Settings.Integer("initialPlantCount", 0);
+        initialPlantMass = builder.Settings.Number("initialPlantMass", .8);
         rootRadius = builder.Settings.Number("rootRadius", 0);
         growthPerSecond = builder.Settings.Number("growthPerSecond", 0.018);
         maintenancePerSecond = builder.Settings.Number("maintenancePerSecond", 0.006);
@@ -35,6 +52,7 @@ public sealed class RuntimeFlora : IRuntimeModule
             !double.IsFinite(seedSpacing) || seedSpacing <= 0)
             throw new InvalidDataException("Invalid flora spacing settings.");
         if (maximumPlants < 1 || initialPlantCount < 0 || initialPlantCount > maximumPlants ||
+            !double.IsFinite(initialPlantMass) || initialPlantMass is <= 0 or > 1 ||
             !double.IsFinite(rootRadius) || rootRadius < 0 ||
             !double.IsFinite(growthPerSecond) || growthPerSecond <= 0 ||
             !double.IsFinite(maintenancePerSecond) || maintenancePerSecond < 0 ||
@@ -191,6 +209,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         foreach (var plant in plants)
         {
             var data = plant.Require(Plant);
+            var genome = GardenEvolution.Plant(world, plant);
             double heat = emitters.Sum(e =>
             {
                 var emitter = e.Require("temperature.emitter");
@@ -201,13 +220,17 @@ public sealed class RuntimeFlora : IRuntimeModule
             });
             var (neighbors, shade) = neighborhood.Competition(plant.Position, plant.Id, activeCrowdingRadius);
             double light = FloraHabitat.LightShare(neighbors, shade, canopyShadeStrength, canopyBlend);
+            light *= EvolutionData.PhysicalEffect(plant, world, p => p.Surface);
             double suitability = canopyBlend == 0 ? FloraHabitat.Suitability(heat, neighbors) : FloraHabitat.ThermalShare(heat) * light;
+            if (canopyBlend == 0) suitability *= EvolutionData.PhysicalEffect(plant, world, p => p.Surface);
             double netGrowth = growthPerSecond * suitability - maintenancePerSecond;
             double initialMass = data.Read<double>("biomass");
             int cell = soil?.CellAt(plant.Position) ?? 0;
-            var budget = integrated ? PlantResourceBudget.Create(initialMass, dt, growthPerSecond, maintenancePerSecond, light, ambient + heat) : default;
-            double demand = soil is null || integrated ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(1 - (initialMass + netGrowth * dt), 0, 1));
-            if (integrated) water!.Claim(plant, rootRadius, budget.WaterDemand(data.Read<double>(PlantResourceBudget.WaterKey), dt));
+            double maximumMass = genome?.TargetMass ?? 1;
+            var budget = integrated ? PlantResourceBudget.Create(initialMass, dt, growthPerSecond, maintenancePerSecond, light, ambient + heat, maximumMass) : default;
+            double demand = soil is null || integrated ? 0 : Math.Min(soil.UptakeLimit, Math.Clamp(maximumMass - (initialMass + netGrowth * dt), 0, maximumMass));
+            if (integrated) water!.Claim(plant, rootRadius, budget.WaterDemand(data.Read<double>(PlantResourceBudget.WaterKey), dt) *
+                EvolutionData.PhysicalEffect(plant, world, p => p.Absorption));
             var rootClaims = rootRadius > 0 ? soil?.ClaimRoots(plant.Position, cell, rootRadius, demand) : null;
             if (rootRadius == 0) soil?.Claim(cell, demand);
             growth.Add((plant, initialMass, suitability, light, netGrowth, cell, demand, rootClaims, budget, 0));
@@ -219,7 +242,8 @@ public sealed class RuntimeFlora : IRuntimeModule
                 var entry = growth[i];
                 var data = entry.Plant.Require(Plant);
                 entry.WaterAvailable = data.Read<double>(PlantResourceBudget.WaterKey) + water!.Uptake(entry.Plant);
-                entry.Demand = entry.Budget.MineralDemand(data.Read<double>(PlantResourceBudget.MineralKey), soil!.ResourceUptakeLimit, dt, entry.WaterAvailable);
+                entry.Demand = entry.Budget.MineralDemand(data.Read<double>(PlantResourceBudget.MineralKey), soil!.ResourceUptakeLimit, dt, entry.WaterAvailable) *
+                    EvolutionData.PhysicalEffect(entry.Plant, world, p => p.Absorption);
                 if (rootRadius > 0) entry.RootClaims = soil.ClaimRoots(entry.Plant.Position, entry.SoilCell, rootRadius, entry.Demand);
                 else soil.Claim(entry.SoilCell, entry.Demand);
                 growth[i] = entry;
@@ -251,10 +275,18 @@ public sealed class RuntimeFlora : IRuntimeModule
             }
             else
             {
-                biomass = Math.Min(1, initialMass + netGrowth * dt + uptake);
+                double maximumMass = EvolutionData.Read(plant)?.TargetMass ?? 1;
+                biomass = Math.Min(Math.Max(initialMass, maximumMass), initialMass + netGrowth * dt + uptake);
                 // At exhaustion only the available tissue was spent. Deletion adds no second deposit.
                 soil?.Deposit(cell, Math.Min(maintenancePerSecond * dt, initialMass + growthPerSecond * suitability * dt + uptake));
                 realizedRate = netGrowth + uptake / dt;
+            }
+            if (world.Service<IEvolution>() is { } evolution)
+            {
+                var development = evolution.Develop(world, plant, Math.Max(0, biomass), Math.Max(0, realizedRate * dt));
+                double returned = development.MaterialLost + development.EnergySpent;
+                biomass = Math.Max(0, development.BodyMass - development.EnergySpent);
+                soil?.Deposit(cell, returned);
             }
             if (biomass <= 0)
             {
@@ -280,6 +312,7 @@ public sealed class RuntimeFlora : IRuntimeModule
         foreach (var (plant, grownBiomass) in survivors)
         {
             var data = plant.Require(Plant);
+            var parentGenome = GardenEvolution.Plant(world, plant);
             double biomass = grownBiomass;
             double remaining = data.Read<double>("seedInSeconds") - dt;
             if (biomass >= FloraHabitat.MatureMass && remaining <= 0 && count < cap)
@@ -292,10 +325,22 @@ public sealed class RuntimeFlora : IRuntimeModule
                 if (world.Contains(position) && !seedSites.Occupied(position, seedSpacing))
                 {
                     var seed = CreatePlantEntity(world, position);
+                    double additional = 0;
                     // In this mode the new colony occupies its position before the next seed attempt.
                     if (heritableDispersal)
                     {
-                        seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance);
+                        var evolution = world.Service<IEvolution>();
+                        var inherited = evolution is not null && parentGenome is not null ?
+                            evolution.Inherit(world, parentGenome, null, plant.Position) : null;
+                        seed.Components[Plant] = dispersal.CreateOffspring(world, seedIntervalSeconds, distance,
+                            inherited?.Genome.Value("dispersal"));
+                        if (inherited is not null)
+                        {
+                            additional = GardenEvolution.AdditionalContribution(parentGenome!, biomass - FloraDispersal.SeedBudget,
+                                GardenEvolution.AdditionalDemand(inherited.Genome, parentGenome!, dispersal.SeedReserve));
+                            seed.Require(Plant).Write("biomass", dispersal.SeedReserve + additional);
+                            evolution!.Birth(world, seed, inherited);
+                        }
                         seedSites.Add(seed.Id, position, 0);
                     }
                     if (integrated)
@@ -317,11 +362,11 @@ public sealed class RuntimeFlora : IRuntimeModule
                             data.Write(key, reserve - transfer);
                         }
                         // Biomass paid by the parent traces either to the seed or to local organic residue.
-                        if (heritableDispersal) soil!.Deposit(soil.CellAt(plant.Position), FloraDispersal.SeedBudget - seedMass);
+                        if (heritableDispersal) soil!.Deposit(soil.CellAt(plant.Position), FloraDispersal.SeedBudget + additional - seedMass);
                     }
                     count++;
                     state.Write("seedlings", state.Read<long>("seedlings") + 1);
-                    biomass -= heritableDispersal ? FloraDispersal.SeedBudget : 0.18;
+                    biomass -= (heritableDispersal ? FloraDispersal.SeedBudget : 0.18) + additional;
                 }
                 remaining = seedIntervalSeconds;
             }
@@ -368,7 +413,7 @@ public sealed class RuntimeFlora : IRuntimeModule
             double y = (i / columns + 0.3 + world.Random(stream) * 0.4) * cellHeight;
             var founder = CreatePlantEntity(world, new Position(x, y));
             var data = founder.Components[Plant] = new();
-            InitializePlant(data, 0.8, seedIntervalSeconds * (1 + world.Random(stream)));
+            InitializePlant(data, initialPlantMass, seedIntervalSeconds * (1 + world.Random(stream)));
         }
     }
 

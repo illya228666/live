@@ -1,0 +1,21 @@
+{
+  "project": "ArtificialLife.Modules.Evolution.csproj",
+  "testClasses": ["ArtificialLife.Tests.EvolutionTests"],
+  "packages": [{
+    "manifest": {
+      "id": "evolution", "version": "1.0.0", "apiVersion": 1,
+      "supportsWorldOnly": true,
+      "entryType": "ArtificialLife.Modules.Evolution.RuntimeEvolution",
+      "provides": ["evolution.inherit"],
+      "schemas": {"evolution.genome": 1, "evolution.pending": 1},
+      "stateSchemaVersion": 1,
+      "settings": {
+        "mutationProbability": 0.08,
+        "branchThreshold": 0.18,
+        "hiddenWeight": 0.25,
+        "populationColumns": 4,
+        "populationRows": 4
+      }
+    }
+  }]
+}

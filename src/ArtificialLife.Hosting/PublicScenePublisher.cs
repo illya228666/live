@@ -8,14 +8,17 @@ using ArtificialLife.Packages;
 namespace ArtificialLife.Hosting;
 
 /// <summary>Projects copied world state onto the public, read-only scene contract.</summary>
-internal sealed class PublicScenePublisher(string directory)
+internal sealed class PublicScenePublisher(string directory, string? historyDirectory = null)
 {
     private readonly string assets = Path.Combine(directory, "sprites");
+    private readonly string historyRoot = historyDirectory ?? Path.Combine(directory, "evolution");
     private string epoch = Guid.NewGuid().ToString("N");
     private long sequence, lastAge = -1, metadata = -1;
     private List<(string Key, VisualDefinition Visual, string? Sprite)> visuals = [];
     private HashSet<string> referenced = [], previous = [];
     private bool failed;
+    private int historyPublished;
+    private const int HistoryPageSize = 256;
 
     public void Publish(RuntimeSession live, RuntimeFrame frame)
     {
@@ -28,13 +31,21 @@ internal sealed class PublicScenePublisher(string directory)
             {
                 epoch = Guid.NewGuid().ToString("N");
                 sequence = 0;
+                historyPublished = 0;
             }
             lastAge = frame.Age;
             var entities = frame.Entities.Select(Project).ToList();
             if (frame.HasAgent) entities.Add(Project(frame.Agent));
+            PublicEvolution? evolution = null;
+            if (frame.ModuleState.TryGetValue("evolution", out var state))
+            {
+                PublishEvolution(live, state);
+                evolution = new(epoch, historyPublished, state.Read<int>("columns", 4), state.Read<int>("rows", 4),
+                    state.Read("populations", JsonSerializer.SerializeToElement(Array.Empty<EvolutionPopulation>())));
+            }
             var scene = new PublicScene(2, DateTimeOffset.UtcNow, live.Fault is null ? "running" : "faulted",
                 Environment.GetEnvironmentVariable("LIVE_WORLD_SESSION"), epoch, ++sequence, frame.Age, frame.Revision,
-                frame.Width, frame.Height, [.. entities], PublicMapLayers.Project(frame));
+                frame.Width, frame.Height, [.. entities], PublicMapLayers.Project(frame), evolution);
             // This replaceable projection needs atomic visibility but requires no durable checkpoint.
             PublishFile(Path.Combine(directory, "scene.json"), JsonSerializer.SerializeToUtf8Bytes(scene, ObservationProtocol.Json));
             if (changed)
@@ -53,6 +64,30 @@ internal sealed class PublicScenePublisher(string directory)
             if (!failed) Console.Error.WriteLine($"Public scene unavailable: {ex.Message}");
             failed = true;
         }
+    }
+
+    private void PublishEvolution(RuntimeSession live, ComponentSnapshot state)
+    {
+        int total = live.EvolutionEventCount;
+        if (total == historyPublished && File.Exists(Path.Combine(historyRoot, epoch, "branches.json"))) return;
+        string target = Path.Combine(historyRoot, epoch);
+        Directory.CreateDirectory(target);
+        for (int offset = historyPublished / HistoryPageSize * HistoryPageSize; offset < total; offset += HistoryPageSize)
+        {
+            var events = live.ReadEvolutionEvents(offset, HistoryPageSize);
+            PublishFile(Path.Combine(target, $"{offset}.json"), JsonSerializer.SerializeToUtf8Bytes(events, ObservationProtocol.Json));
+        }
+        var branches = state.Values.Where(p => p.Key.StartsWith("branch:", StringComparison.Ordinal))
+            .Select(p => p.Value.Deserialize<EvolutionBranch>()!).OrderBy(b => b.Id).Select(b => new
+            {
+                b.Id, b.Name, b.Species, b.Age, b.Parents,
+                Reference = b.Reference.Genes.Select(g => new { g.Key, g.First, g.Second, g.Expressed }),
+                Parts = b.Reference.Parts,
+                ExtinctAt = state.Values.ContainsKey("extinct:" + b.Id) ? state.Read<long>("extinct:" + b.Id) : (long?)null,
+                Living = state.Read<int>("count:" + b.Id)
+            }).ToArray();
+        PublishFile(Path.Combine(target, "branches.json"), JsonSerializer.SerializeToUtf8Bytes(branches, ObservationProtocol.Json));
+        historyPublished = total;
     }
 
     private void Refresh(IEnumerable<PresentationPackage> packages)
@@ -95,7 +130,11 @@ internal sealed class PublicScenePublisher(string directory)
             if (visual.Visual.Browser?.Slot is { Length: > 0 } slot && !slots.Add(slot)) continue;
             appearance.Add(Resolve(entity, visual.Key, visual.Visual, visual.Sprite));
         }
-        return new(entity.Id.ToString(CultureInfo.InvariantCulture), entity.Position.X, entity.Position.Y, [.. appearance]);
+        var genome = entity.Components.GetValueOrDefault("evolution.genome");
+        var parts = genome?.Values.TryGetValue("parts", out var value) == true ?
+            value.Deserialize<DevelopedPart[]>()?.Select(p => new PublicBodyPart(p.Key, p.Shape, p.Color, p.Size, p.Attachment)).ToArray() : null;
+        return new(entity.Id.ToString(CultureInfo.InvariantCulture), entity.Position.X, entity.Position.Y, [.. appearance],
+            genome?.Read<long>("branch"), genome?.Read<string>("species"), parts);
     }
 
     private static PublicAppearance Resolve(EntitySnapshot entity, string key, VisualDefinition visual, string? sprite)

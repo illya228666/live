@@ -26,12 +26,12 @@ internal readonly record struct FloraDispersal(double Trait)
         }
     }
 
-    internal ComponentData CreateOffspring(RuntimeWorld world, double seedInterval, double distance)
+    internal ComponentData CreateOffspring(RuntimeWorld world, double seedInterval, double distance, double? inheritedTrait = null)
     {
         var seed = new ComponentData();
         seed.Write("biomass", SeedReserve);
         seed.Write("seedInSeconds", seedInterval);
-        seed.Write(TraitKey, Math.Clamp(Trait + (2 * world.Random(MutationStream) - 1) * 0.20, -1, 1));
+        seed.Write(TraitKey, inheritedTrait ?? Math.Clamp(Trait + (2 * world.Random(MutationStream) - 1) * 0.20, -1, 1));
         var state = world.State("flora");
         state.Write("dispersalBirths", state.Read<long>("dispersalBirths") + 1);
         state.Write("dispersalDistance", state.Read<double>("dispersalDistance") + distance);

@@ -1,4 +1,4 @@
-import { compatible, focusOpacity, intensity, legendCensus, mapLayers, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
+import { branchStyle, compatible, focusOpacity, intensity, legendCensus, mapLayers, POLL_MS, position, rotation, visibleAppearances } from "./scene.mjs";
 
 const canvas = document.querySelector("#world");
 const context = canvas.getContext("2d");
@@ -40,12 +40,283 @@ const layerEmpty = document.querySelector("#layer-empty");
 const tileCanvas = document.createElement("canvas");
 const tile = tileCanvas.getContext("2d");
 const rangeNumbers = new Intl.NumberFormat("ru", { maximumFractionDigits: 2 });
+const traitNumbers = new Intl.NumberFormat("ru", { maximumFractionDigits: 5 });
+const traitNames = {
+  fertility: "Плодовитость", search: "Дальность поиска", dispersal: "Расселение",
+  "wing.area": "Площадь крыльев", "food.allocation": "Доля пищи",
+  "growth.recycling": "Переработка тканей", "growth.redistribution": "Перераспределение",
+  "mutation.stability": "Устойчивость наследования", "parent.investment": "Вклад родителя",
+  stem: "Стебель", root: "Корень", leaf: "Лист", leg: "Опора", wing: "Крыло",
+  hook: "Крючок", fibre: "Волокно", "animal-body": "Туловище", "insect-body": "Тело", living: "Живые"
+};
+function traitLabel(key) {
+  if (!key) return "";
+  const [property, part] = key.split(":");
+  if (part) {
+    const operation = { "part.add": "Добавление", "part.remove": "Утрата", "part.copy": "Копирование",
+      "part.size": "Размер", "part.connection": "Проводимость", "part.attachment": "Крепление", gift: "Дар" };
+    return (operation[property] ?? property) + " · " + (traitNames[part] ?? part);
+  }
+  const copy = key.match(/\.copy([12])$/);
+  if (copy) return (traitNames[key.slice(0, -6)] ?? key.slice(0, -6)) + " (копия " + copy[1] + ")";
+  return traitNames[key] ?? key;
+}
 const worldMode = { id: "world", label: "Мир", color: "#b7dca7" };
 const modeButtons = new Map();
 let selected = "world";
 let layers = new Map();
 let paintedGrid = null;
 let layerMarkers = new Map();
+let evolutionOverlay = false;
+let selectedBranch = null;
+let evolutionVersion = "";
+let evolutionCount = 0;
+let branchRequest = 0;
+let eventRequest = 0;
+let historyOffset = 0;
+let historyCursor = 0;
+let historyPrevious = [];
+let historyNext = null;
+let historyThrough = 0;
+let branchRecords = [];
+const evolutionPanel = document.querySelector("#evolution");
+const branchList = document.querySelector("#branch-list");
+const branchDetails = document.querySelector("#branch-details");
+const historyType = document.querySelector("#history-type");
+const historyProperty = document.querySelector("#history-property");
+const historyFrom = document.querySelector("#history-from");
+const historyTo = document.querySelector("#history-to");
+const historyStatus = document.querySelector("#history-status");
+const historyEvents = document.querySelector("#history-events");
+const evolutionSummary = document.querySelector("#evolution-summary");
+const overlayButton = document.querySelector("#branch-overlay");
+const historyPageSize = 256;
+const lineageCanvas = document.querySelector("#lineage");
+
+function drawLineage() {
+  const width = Math.max(430, lineageCanvas.clientWidth);
+  const visible = branchRecords.slice(-60);
+  const height = Math.max(128, 48 + visible.length * 22);
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  lineageCanvas.height = Math.round(height * ratio);
+  lineageCanvas.width = Math.round(width * ratio);
+  const ctx = lineageCanvas.getContext("2d");
+  ctx.scale(ratio, ratio);
+  const end = Math.max(1, frame?.age ?? 1);
+  const left = 105, right = width - 18;
+  const x = t => left + Math.max(0, Math.min(1, t / end)) * (right - left);
+  const positions = new Map(visible.map((branch, index) => [branch.id, 34 + index * 22]));
+  ctx.font = "11px system-ui";
+  ctx.fillStyle = "#afc7b7";
+  ctx.fillText("Шаг 0", left, 16);
+  ctx.textAlign = "right";
+  ctx.fillText(numbers.format(end), right, 16);
+  ctx.textAlign = "left";
+  for (const branch of visible) {
+    const y = positions.get(branch.id);
+    ctx.strokeStyle = "#56776b";
+    for (const parent of branch.parents) {
+      if (!positions.has(parent)) continue;
+      ctx.beginPath();
+      ctx.moveTo(x(branch.age), positions.get(parent));
+      ctx.bezierCurveTo(x(branch.age) - 12, positions.get(parent), x(branch.age) - 12, y, x(branch.age), y);
+      ctx.stroke();
+    }
+    const style = branchStyle(branch.id);
+    ctx.strokeStyle = style.color;
+    ctx.fillStyle = style.color;
+    ctx.globalAlpha = selectedBranch !== null && selectedBranch !== branch.id ? .65 : 1;
+    ctx.lineWidth = 2 + Math.min(5, Math.sqrt(branch.living));
+    ctx.setLineDash(branch.extinctAt == null ? [] : [4, 3]);
+    ctx.beginPath(); ctx.moveTo(x(branch.age), y); ctx.lineTo(x(branch.extinctAt ?? end), y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x(branch.age), y, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillText(branch.name, 9, y + 4, left - 12);
+    ctx.globalAlpha = 1;
+  }
+}
+
+overlayButton.addEventListener("click", () => {
+  evolutionOverlay = !evolutionOverlay;
+  overlayButton.setAttribute("aria-pressed", String(evolutionOverlay));
+});
+
+function chooseBranch(id) {
+  selectedBranch = selectedBranch === id ? null : id;
+  renderBranches();
+  resetHistory();
+}
+
+function isFiltered() {
+  return selectedBranch !== null || historyType.value || historyProperty.value.trim() || historyFrom.value || historyTo.value;
+}
+
+function resetHistory() {
+  historyCursor = 0;
+  historyPrevious = [];
+  historyNext = null;
+  historyThrough = evolutionCount;
+  readHistory();
+}
+
+function renderBranches() {
+  drawLineage();
+  branchList.replaceChildren();
+  branchDetails.replaceChildren();
+  for (const branch of branchRecords) {
+    const button = document.createElement("button");
+    const style = branchStyle(branch.id);
+    button.type = "button";
+    button.style.setProperty("--branch-color", style.color);
+    button.className = "branch-button";
+    button.setAttribute("aria-pressed", String(selectedBranch === branch.id));
+    button.textContent = branch.name + " · " + numbers.format(branch.living);
+    button.addEventListener("click", () => chooseBranch(branch.id));
+    branchList.append(button);
+  }
+  const branch = branchRecords.find(b => b.id === selectedBranch);
+  if (!branch) return;
+  const heading = document.createElement("h3");
+  heading.textContent = branch.name + " · " + (branch.living ? "Живущая ветвь" : "Нет живых представителей");
+  const origin = document.createElement("p");
+  origin.textContent = "Возникновение на шаге " + numbers.format(branch.age);
+  branchDetails.append(heading, origin);
+  for (const parent of branch.parents) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Предок " + (branchRecords.find(b => b.id === parent)?.name ?? parent);
+    button.addEventListener("click", () => chooseBranch(parent));
+    branchDetails.append(button);
+  }
+  const table = document.createElement("ul");
+  for (const gene of branch.reference) {
+    const item = document.createElement("li");
+    item.textContent = traitLabel(gene.key) + " · " + traitNumbers.format(gene.expressed) +
+      " (" + traitNumbers.format(gene.first) + " / " + traitNumbers.format(gene.second) + ")";
+    table.append(item);
+  }
+  for (const part of branch.parts ?? []) {
+    const item = document.createElement("li");
+    item.textContent = traitLabel(part.kind) + " · " + traitNumbers.format(part.size);
+    table.append(item);
+  }
+  branchDetails.append(table);
+  const population = document.createElement("p");
+  const groups = (frame?.evolution?.populations ?? []).filter(p => p.Branch === branch.id);
+  population.textContent = groups.map(p => "Область " + (p.X + 1) + "/" + (p.Y + 1) +
+    " — " + p.Count).join(" · ");
+  branchDetails.append(population);
+}
+
+async function readHistory() {
+  const version = evolutionVersion;
+  const request = ++eventRequest;
+  if (!version) return;
+  const offset = historyOffset;
+  const filtered = Boolean(isFiltered());
+  historyStatus.textContent = "Загрузка истории…";
+  try {
+    let path = "/api/evolution/" + version + "/" + offset;
+    if (filtered) {
+      const property = historyProperty.value.trim();
+      const translated = Object.entries(traitNames).find(([, label]) => label.toLocaleLowerCase("ru").includes(property.toLocaleLowerCase("ru")));
+      const params = new URLSearchParams({ after: String(historyCursor), through: String(historyThrough),
+        limit: "100", branch: selectedBranch === null ? "" : String(selectedBranch), kind: historyType.value,
+        property: property ? translated?.[0] ?? property : "" });
+      if (historyFrom.value) params.set("from", historyFrom.value);
+      if (historyTo.value) params.set("to", historyTo.value);
+      path = "/api/evolution/" + version + "/events?" + params;
+    }
+    const response = await fetch(path, { cache: "no-store" });
+    if (!response.ok && evolutionCount) throw new Error("History unavailable");
+    const payload = response.ok ? await response.json() : [];
+    const events = filtered ? payload.events : payload;
+    if (version !== evolutionVersion || request !== eventRequest) return;
+    const labels = { mutation: "Мутация", intervention: "★ Вмешательство Господа", "branch-founded": "Возникновение ветви",
+      "branch-extinct": "Исчезновение ветви", population: "Численность", "branch-mutation": "Связь с мутацией" };
+    historyEvents.replaceChildren();
+    for (const event of events) {
+      if (selectedBranch !== null && !event.branches.includes(selectedBranch)) continue;
+      if (historyType.value && event.kind !== historyType.value &&
+          !(historyType.value === "mutation" && event.kind === "branch-mutation")) continue;
+      const item = document.createElement("li");
+      item.textContent = "Шаг " + numbers.format(event.age) + " · " + event.species + " · " +
+        (labels[event.kind] ?? event.kind) + (event.property ? " · " + traitLabel(event.property) : "") +
+        (event.before != null ? " " + traitNumbers.format(event.before) + " → " + traitNumbers.format(event.after) : "") +
+        " · Ветви " + event.branches.join(", ");
+      historyEvents.append(item);
+    }
+    if (filtered) {
+      historyNext = payload.next;
+      historyStatus.textContent = events.length ? "Показано " + events.length + " событий · до записи " +
+        numbers.format(historyThrough) : "Нет совпадений";
+      document.querySelector("#history-prev").disabled = historyPrevious.length === 0;
+      document.querySelector("#history-next").disabled = historyNext === null;
+      return;
+    }
+    historyStatus.textContent = evolutionCount ? "События " + (offset + 1) + "–" +
+      Math.min(offset + historyPageSize, evolutionCount) + " из " + evolutionCount +
+      (historyEvents.children.length ? "" : " · Нет совпадений на странице") : "История пока пуста";
+    document.querySelector("#history-prev").disabled = offset === 0;
+    document.querySelector("#history-next").disabled = offset + historyPageSize >= evolutionCount;
+  } catch {
+    if (request === eventRequest) historyStatus.textContent = "История временно недоступна";
+  }
+}
+
+async function updateEvolution(next) {
+  evolutionPanel.hidden = !next;
+  if (!next) return;
+  const changed = next.version !== evolutionVersion;
+  if (!changed && next.events === evolutionCount) return;
+  evolutionVersion = next.version;
+  evolutionCount = next.events;
+  if (changed) {
+    selectedBranch = null;
+    historyPrevious = [];
+    historyCursor = 0;
+    historyThrough = evolutionCount;
+    historyOffset = Math.max(0, Math.floor((evolutionCount - 1) / historyPageSize) * historyPageSize);
+  }
+  evolutionSummary.textContent = numbers.format(evolutionCount) + " событий · " +
+    next.columns + " × " + next.rows + " областей";
+  const request = ++branchRequest;
+  try {
+    const response = await fetch("/api/evolution/" + next.version + "/branches", { cache: "no-store" });
+    if (!response.ok) return;
+    const branches = await response.json();
+    if (request !== branchRequest) return;
+    branchRecords = branches;
+    renderBranches();
+    if (changed) readHistory();
+  } catch { }
+}
+
+historyType.addEventListener("change", resetHistory);
+historyProperty.addEventListener("change", resetHistory);
+historyFrom.addEventListener("change", resetHistory);
+historyTo.addEventListener("change", resetHistory);
+document.querySelector("#history-prev").addEventListener("click", () => {
+  if (isFiltered()) {
+    if (historyPrevious.length) historyCursor = historyPrevious.pop();
+    readHistory(); return;
+  }
+  historyOffset = Math.max(0, historyOffset - historyPageSize); readHistory();
+});
+document.querySelector("#history-next").addEventListener("click", () => {
+  if (isFiltered()) {
+    if (historyNext !== null) { historyPrevious.push(historyCursor); historyCursor = historyNext; }
+    readHistory(); return;
+  }
+  if (historyOffset + historyPageSize < evolutionCount) historyOffset += historyPageSize;
+  readHistory();
+});
+document.querySelector("#history-latest").addEventListener("click", () => {
+  if (isFiltered()) { resetHistory(); return; }
+  historyOffset = Math.max(0, Math.floor((evolutionCount - 1) / historyPageSize) * historyPageSize);
+  readHistory();
+});
 
 function updateModes() {
   const active = layers.get(selected);
@@ -219,6 +490,7 @@ async function poll() {
       previous = same ? new Map(frame.entities.map(entity => [entity.id, entity])) : new Map();
       duration = same ? Math.max(POLL_MS, Math.min(500, new Date(next.observedAt) - new Date(frame.observedAt))) : POLL_MS;
       frame = next;
+      void updateEvolution(next.evolution);
       layers = mapLayers(next);
       updateModes();
       appearancesById = new Map(next.entities.map(entity => [entity.id, visibleAppearances(entity)]));
@@ -307,6 +579,41 @@ function radialGlow(color, radius) {
   context.fillRect(-radius, -radius, radius * 2, radius * 2);
 }
 
+function paintParts(parts, radius) {
+  const visible = parts.filter(p => p.size > 0);
+  for (const [index, part] of visible.entries()) {
+    const size = radius * Math.sqrt(part.size);
+    const angle = index * 2.399963;
+    context.save();
+    context.fillStyle = part.color;
+    context.strokeStyle = "#293b2d";
+    context.lineWidth = .55;
+    if (part.attachment) {
+      context.rotate(angle);
+      context.translate(radius * .35, 0);
+    }
+    context.beginPath();
+    if (part.shape === "wing") {
+      context.ellipse(0, -size, size * 1.4, size * .72, -.3, 0, Math.PI * 2);
+      context.ellipse(0, size, size * 1.4, size * .72, .3, 0, Math.PI * 2);
+    } else if (part.shape === "leaf") {
+      context.moveTo(-size, 0);
+      context.quadraticCurveTo(0, -size * 1.3, size * 1.5, 0);
+      context.quadraticCurveTo(0, size * 1.3, -size, 0);
+    } else if (part.shape === "hook") {
+      context.arc(size * .5, 0, size, -.8, Math.PI * 1.4);
+      context.strokeStyle = part.color; context.lineWidth = Math.max(.8, size * .35);
+      context.stroke(); context.restore(); continue;
+    } else if (part.shape === "leg" || part.shape === "root" || part.shape === "stem" || part.shape === "fibre") {
+      context.ellipse(size * .4, 0, size * 1.3, Math.max(.6, size * .28), 0, 0, Math.PI * 2);
+    } else {
+      context.ellipse(0, 0, size * 1.4, size, 0, 0, Math.PI * 2);
+    }
+    context.fill(); context.stroke();
+    context.restore();
+  }
+}
+
 function draw(now) {
   requestAnimationFrame(draw);
   if (!surface.width || !surface.height) return;
@@ -330,20 +637,23 @@ function draw(now) {
   drawLayerGrid(activeLayer, mapWidth, mapHeight);
   const renders = [];
   const overlays = [];
+  const branchMarks = [];
   for (const entity of frame.entities) {
     const before = previous.get(entity.id);
     const current = position(entity, before, progress, Math.min(frame.width, frame.height) / 4);
     const x = current.x * unit;
     const y = current.y * unit;
+    if (entity.branch) branchMarks.push({ x, y, id: entity.branch });
     const appearances = appearancesById.get(entity.id);
     for (const marker of layerMarkers.get(entity.id) ?? []) overlays.push({ marker, x, y });
     const opacity = focusOpacity(appearances, focus);
     for (const appearance of appearances) {
       const oldRotation = current === entity ? undefined : before?.appearance.find(item => item.key === appearance.key)?.rotation;
-      renders.push({ appearance, x, y, opacity, angle: rotation(oldRotation, appearance.rotation, progress) });
+      renders.push({ appearance, x, y, opacity, angle: rotation(oldRotation, appearance.rotation, progress),
+        parts: appearance.label && appearance.primitive !== "glow" ? entity.parts : null });
     }
   }
-  for (const { appearance, x, y, opacity, angle } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
+  for (const { appearance, x, y, opacity, angle, parts } of renders.sort((a, b) => a.appearance.layer - b.appearance.layer)) {
     context.save();
     context.translate(x, y);
     context.rotate(angle);
@@ -353,6 +663,8 @@ function draw(now) {
     const size = appearance.size == null ? null : appearance.size * unit * appearance.scale;
     if (appearance.primitive === "glow") {
       radialGlow(appearance.color, Math.max(1, Math.min((size ?? 16) / 2, Math.max(mapWidth, mapHeight))));
+    } else if (parts?.length) {
+      paintParts(parts, Math.max(2.5, (size ?? 10 * markerScale) * .55));
     } else if (sprite) {
       const ratio = sprite.naturalWidth / sprite.naturalHeight;
       const widest = Math.min(size ?? Math.max(sprite.naturalWidth, sprite.naturalHeight) * appearance.scale * layoutScale,
@@ -366,6 +678,25 @@ function draw(now) {
     context.restore();
   }
   for (const { marker, x, y } of overlays) drawLayerMarker(marker, activeLayer, x, y, markerScale);
+  for (const mark of branchMarks) {
+    const style = branchStyle(mark.id);
+    context.save();
+    context.translate(mark.x, mark.y);
+    context.strokeStyle = style.color;
+    context.fillStyle = style.color;
+    context.globalAlpha = evolutionOverlay && selectedBranch !== null && selectedBranch !== mark.id ? .20 : .95;
+    const size = evolutionOverlay ? 7 : 2;
+    context.lineWidth = evolutionOverlay ? 1.6 : 1;
+    context.beginPath();
+    if (style.shape === 0) context.arc(0, evolutionOverlay ? 0 : -5, size, 0, Math.PI * 2);
+    else if (style.shape === 1) context.rect(-size, -size, size * 2, size * 2);
+    else {
+      context.moveTo(0, -size); context.lineTo(size, 0);
+      context.lineTo(0, size); context.lineTo(-size, 0); context.closePath();
+    }
+    if (evolutionOverlay) context.stroke(); else context.fill();
+    context.restore();
+  }
   context.restore();
 }
 

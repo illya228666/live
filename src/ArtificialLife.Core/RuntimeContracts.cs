@@ -38,6 +38,11 @@ public sealed class RuntimeEntity
 
 public sealed class RuntimeWorld
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<Type, object> Services { get; set; } = new Dictionary<Type, object>();
+    public T? Service<T>() where T : class => Services.TryGetValue(typeof(T), out var service) ? (T)service : null;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<EvolutionEvent> EvolutionHistory { get; init; } = [];
     public WorldOptions Options { get; init; } = new();
     [System.Text.Json.Serialization.JsonInclude]
     public long Age { get; internal set; }
@@ -74,7 +79,8 @@ public sealed class RuntimeWorld
     {
         Options = Options, Age = Age, Time = Time, NextEntityId = NextEntityId, Agent = HasAgent ? Agent.Copy() : null!,
         Entities = Entities.Select(e => e.Copy()).ToList(),
-        ModuleState = ModuleState.ToDictionary(p => p.Key, p => p.Value.Copy(), StringComparer.Ordinal)
+        ModuleState = ModuleState.ToDictionary(p => p.Key, p => p.Value.Copy(), StringComparer.Ordinal),
+        EvolutionHistory = [.. EvolutionHistory]
     };
 }
 
@@ -178,6 +184,13 @@ public sealed class ModuleBuilder(ModuleManifest manifest, TypeRegistry observat
     private IMotivationPolicy? motivation;
     public RegistrationList<ComponentRegistration> Components { get; } = [];
     public RegistrationList<RuntimeSystem> Systems { get; } = [];
+    public RegistrationList<Action<RuntimeWorld>> Finalizers { get; } = [];
+    public RegistrationList<KeyValuePair<Type, object>> Services { get; } = [];
+    public RegistrationList<PhysicalPart> PhysicalParts { get; } = [];
+    public RegistrationList<EvolutionIntervention> Interventions { get; } = [];
+    public RegistrationList<OrganismFactory> Organisms { get; } = [];
+    public RegistrationList<MutationInfluence> MutationInfluences { get; } = [];
+    public void Provide<T>(T service) where T : class => Services.Add(KeyValuePair.Create(typeof(T), (object)service));
     public RegistrationList<Func<RuntimeWorld, IEnumerable<ObservationToken>>> Sensors { get; } = [];
     public RegistrationList<RuntimeAction> ActionProviders { get; } = [];
     public RegistrationList<Func<RuntimeWorld, ActionCandidate, bool>> ActionFilters { get; } = [];
@@ -194,7 +207,8 @@ public sealed class ModuleBuilder(ModuleManifest manifest, TypeRegistry observat
     {
         frozen = true;
         Metrics.Freeze(); Components.Freeze(); Systems.Freeze(); Sensors.Freeze(); ActionProviders.Freeze(); ActionFilters.Freeze();
-        Drives.Freeze(); Descriptors.Freeze(); Signals.Freeze();
+        Drives.Freeze(); Descriptors.Freeze(); Signals.Freeze(); Services.Freeze(); Finalizers.Freeze(); PhysicalParts.Freeze();
+        Interventions.Freeze(); Organisms.Freeze(); MutationInfluences.Freeze();
     }
     public RuntimeSettings Settings { get; } = new(manifest.Settings);
 }

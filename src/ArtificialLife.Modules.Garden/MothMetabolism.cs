@@ -27,7 +27,23 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state, do
         data.Write("reserve", reserve - paid);
         Account("metabolicWaste", paid);
         ReturnMatter(moth.Position, paid);
-        if (reserve > bill) return true;
+        if (reserve > bill)
+        {
+            if (world.Service<IEvolution>() is { } evolution)
+            {
+                double remainingReserve = reserve - paid;
+                double mass = data.Read<double>("bodyMass");
+                double targetMass = EvolutionData.Read(moth)?.TargetMass ?? BodyMass;
+                double growth = Math.Min(Math.Max(0, remainingReserve - UrgentReserve), Math.Min(.002 * elapsed, Math.Max(0, targetMass - mass)));
+                var development = evolution.Develop(world, moth, mass + growth, remainingReserve - growth);
+                data.Write("bodyMass", development.BodyMass);
+                data.Write("reserve", remainingReserve - growth - development.EnergySpent);
+                double returned = development.MaterialLost + development.EnergySpent;
+                Account("metabolicWaste", returned);
+                ReturnMatter(moth.Position, returned);
+            }
+            return true;
+        }
 
         double cargo = data.Read<double>("cargo");
         double remaining = data.Read<double>("bodyMass") + reserve - paid;
@@ -39,11 +55,14 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state, do
         return false;
     }
 
-    internal void EatFromPickup(ComponentData moth)
+    internal void EatFromPickup(ComponentData moth, double? allocation = null)
     {
         // Keep some of the load for transport unless the reserve is critically low.
-        Eat(moth, moth.Read<double>("reserve") < UrgentReserve ? double.MaxValue : NormalMeal);
+        Eat(moth, moth.Read<double>("reserve") < UrgentReserve ? double.MaxValue :
+            allocation is double share ? moth.Read<double>("cargo") * Math.Clamp(share, 0, 1) : NormalMeal);
     }
+
+    internal void UseRemainingCargo(ComponentData moth) => Eat(moth, double.MaxValue);
 
     internal double FundFlight(Position from, ComponentData moth, double requested)
     {
@@ -57,11 +76,13 @@ internal sealed class MothMetabolism(RuntimeWorld world, ComponentData state, do
         return distance;
     }
 
-    internal bool ProvisionOffspring(ComponentData moth)
+    internal bool ReadyForOffspring(ComponentData moth) => moth.Read<double>("reserve") >= BirthThreshold;
+
+    internal bool ProvisionOffspring(ComponentData moth, double additional = 0)
     {
         double reserve = moth.Read<double>("reserve");
         if (reserve < BirthThreshold) return false;
-        moth.Write("reserve", reserve - (BodyMass + OffspringReserve));
+        moth.Write("reserve", reserve - (BodyMass + OffspringReserve + additional));
         state.Write("births", state.Read<long>("births") + 1);
         return true;
     }

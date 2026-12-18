@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 CATALOG = Path("deploy/modules.json")
 SDK_INPUTS = ("global.json", "Directory.Build.props", "Directory.Packages.props", "NuGet.config")
-FOUNDATION_INPUTS = ("tools/package.ps1", "configs/default.json", "assets/foundation", "assets/wildlife",
+FOUNDATION_INPUTS = ("src/ArtificialLife.Core", "tools/package.ps1", "configs/default.json", "assets/foundation", "assets/wildlife",
                      "src/ArtificialLife.Modules.Vision", "src/ArtificialLife.Modules.Temperature",
                      "src/ArtificialLife.Modules.Hunger", "src/ArtificialLife.Modules.Food",
                      "src/ArtificialLife.Modules.Homeostasis", "src/ArtificialLife.Modules.Wildlife")
@@ -55,14 +55,18 @@ def smoke(cli, manifest, output, scratch, previous=None):
     write_json(scratch / "world.json", config)
     args = (cli, "world", "run", "--directory", restore, "--config", scratch / "world.json",
             "--mode", "world-only", "--scene-directory", scratch / "scene")
-    # Food first spawns at age 200. A one-step restore publishes exactly that frame,
-    # even when the new colony exhausts its biomass before the later checkpoint.
-    run(*args, "--speed", "100x", "--steps", "200", "--observation-copy", scratch / "public.json")
+    # Evolution starts with a planted world. Observe the actual founding populations
+    # before natural selection can remove any of them.
+    initial_age = 1 if any(package["id"] == "evolution" for package in manifest["modules"]) else 200
+    run(*args, "--speed", "100x", "--steps", str(initial_age), "--observation-copy", scratch / "public.json")
     run(*args, "--speed", "Max", "--steps", "1")
     first = json.loads((scratch / "scene/scene.json").read_text())
-    if first["age"] != 200:
-        raise RuntimeError("The scene did not publish the first food spawn checkpoint")
-    run(*args, "--speed", "Max", "--steps", "59")
+    if first["age"] != initial_age:
+        raise RuntimeError("The scene did not publish the founding checkpoint")
+    if initial_age == 1 and (not first.get("evolution") or not first["evolution"]["events"] or
+                             len({entity.get("species") for entity in first["entities"] if entity.get("branch")}) < 3):
+        raise RuntimeError("The founding scene did not include all evolving species")
+    run(*args, "--speed", "Max", "--steps", str(259 - initial_age))
     before = json.loads((restore / "observation.json").read_text())
     public = json.loads((scratch / "public.json").read_text())
     if (before["Frame"]["Agent"] is not None or public["mode"] != "WorldOnly"
@@ -173,7 +177,7 @@ def main():
                        for visual in definition["manifest"].get("visuals", [])
                        if visual.get("sprite") in files and Path(visual["sprite"]).suffix.lower() in (".png", ".webp")]
             shared_inputs = config.get("sharedInputs", {}).get(entry["description"], [])
-            digest = fingerprint(description.parent, "tools/package-module.ps1", *sprites, *shared_inputs)
+            digest = fingerprint(description.parent, "src/ArtificialLife.Core", "tools/package-module.ps1", *sprites, *shared_inputs)
             if old.get(name, {}).get("input") == digest:
                 modules.append(old[name])
                 continue
@@ -198,7 +202,8 @@ def main():
             host_release = metadata(tag, path, input=host_inputs)
         manifest = dict(schemaVersion=1, sequence=sequence, tag=tag, commit=commit, host=host_release,
                         modules=modules)
-        smoke(cli, manifest, output, scratch, previous)
+        # The first evolution release starts a new world with the rebuilt Core.
+        smoke(cli, manifest, output, scratch, previous if "evolution" in old else None)
         if not options.smoke_only:
             write_json(output / MANIFEST, manifest)
 

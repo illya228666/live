@@ -2,13 +2,13 @@ namespace ArtificialLife.Modules.Garden;
 
 /// <summary>One tick: light sets an energy budget; water and minerals are finite stocks.</summary>
 internal readonly record struct PlantResourceBudget(double Mass, double Potential, double Light,
-    double Temperature, double Maintenance, double MaintenanceWater)
+    double Temperature, double Maintenance, double MaintenanceWater, double MaximumMass)
 {
     internal const double WaterPerBiomass = .055, WaterCapacity = .012, MineralCapacity = .018;
     internal const string WaterKey = "waterReserve", MineralKey = "mineralReserve";
 
     internal static PlantResourceBudget Create(double mass, double dt, double maxGrowth, double maintenance,
-        double lightShare, double celsius)
+        double lightShare, double celsius, double maximumMass = 1)
     {
         double heat = Math.Clamp((celsius - 24) / 30, 0, 1);
         double thermal = Math.Clamp(1 - Math.Max(0, celsius - 24) / 34 - Math.Max(0, 12 - celsius) / 16, 0, 1);
@@ -17,7 +17,7 @@ internal readonly record struct PlantResourceBudget(double Mass, double Potentia
         // permanent starvation fatal, but a seedling need not support an adult canopy.
         double respiration = maintenance * (.20 + .80 * mass);
         return new(mass, potential, potential * lightShare, potential * thermal,
-            respiration * dt * (1 + .48 * heat), (.00015 + .00017 * mass) * dt * (1 + heat));
+            respiration * dt * (1 + .48 * heat), (.00015 + .00017 * mass) * dt * (1 + heat), maximumMass);
     }
 
     internal double WaterDemand(double reserve, double dt)
@@ -39,7 +39,7 @@ internal readonly record struct PlantResourceBudget(double Mass, double Potentia
         double deficit = 1 - spentMaintenanceWater / MaintenanceWater;
         double requestedMaintenance = Maintenance * (1 + deficit * .8);
         double waterForGrowth = (water - spentMaintenanceWater) / WaterPerBiomass;
-        double capacity = Math.Max(0, 1 - Mass + requestedMaintenance);
+        double capacity = Math.Max(0, MaximumMass - Mass + requestedMaintenance);
         double desired = Math.Min(Light, Temperature);
         double gross = Math.Max(0, Math.Min(Math.Min(desired, capacity), Math.Min(waterForGrowth, minerals)));
         double shed = Math.Min(Mass + gross, requestedMaintenance);
@@ -50,7 +50,7 @@ internal readonly record struct PlantResourceBudget(double Mass, double Potentia
             waterForGrowth <= gross && (waterForGrowth < desired || deficit > 0) ? "water" :
             minerals <= gross && minerals < desired ? "minerals" : Light <= Temperature ? "light" : "temperature";
         double waterStress = Math.Clamp(1 - water / (MaintenanceWater + desired * WaterPerBiomass), 0, 1);
-        return new(Math.Clamp(Mass + gross - shed, 0, 1), gross, shed, remainingWater,
+        return new(Math.Clamp(Mass + gross - shed, 0, Math.Max(Mass, MaximumMass)), gross, shed, remainingWater,
             remainingMinerals, water - remainingWater, Math.Max(0, minerals - gross - remainingMinerals), waterStress, limit);
     }
 }

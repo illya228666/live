@@ -65,6 +65,7 @@ jobs:
           LIVE_PUBLISH: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         run: |
           node --test deploy/tests/*.test.mjs
+          python3 -m unittest discover -s deploy/tests -p 'test_*.py'
           export LIVE_DOTNET="$DOTNET_ROOT/dotnet"
           test "$(dotnet --version)" = 10.0.402
           args=()

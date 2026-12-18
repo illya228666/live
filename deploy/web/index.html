@@ -43,6 +43,31 @@
         <p id="last-observation" class="last" hidden></p>
       </aside>
     </div>
+    <section id="evolution" class="evolution-panel" hidden aria-labelledby="evolution-title">
+      <header class="evolution-header">
+        <div><h2 id="evolution-title">Эволюция</h2><p id="evolution-summary"></p></div>
+        <button id="branch-overlay" type="button" aria-pressed="false">Подвиды</button>
+      </header>
+      <div id="branch-list" class="branch-list" aria-label="Ветви видов"></div>
+      <div class="lineage-frame"><canvas id="lineage" aria-label="Родственные связи подвидов во времени" role="img"></canvas></div>
+      <div id="branch-details"></div>
+      <div class="history-controls">
+        <label>События <select id="history-type">
+          <option value="">Все</option><option value="mutation">Мутации</option>
+          <option value="branch-founded">Новые ветви</option><option value="branch-extinct">Исчезновение</option>
+          <option value="population">Численность</option>
+          <option value="intervention">Вмешательство Господа</option>
+        </select></label>
+        <label>Признак <input id="history-property" type="search" placeholder="Например, крыло"></label>
+        <label>От шага <input id="history-from" type="number" min="0" placeholder="0"></label>
+        <label>До шага <input id="history-to" type="number" min="0" placeholder="Сейчас"></label>
+        <button id="history-prev" type="button">Ранее</button>
+        <button id="history-next" type="button">Позднее</button>
+        <button id="history-latest" type="button">Последние</button>
+      </div>
+      <p id="history-status" role="status"></p>
+      <ol id="history-events" class="history-events"></ol>
+    </section>
   </main>
 </body>
 </html>

@@ -159,6 +159,15 @@ public sealed class RuntimeSession : IDisposable
                     throw new InvalidDataException($"Unmigrated module state: {manifest.Id}.");
             }
             var registrations = loaded.SelectMany(m => m.Builder.Components).ToArray();
+            var serviceMap = loaded.SelectMany(m => m.Builder.Services).ToDictionary(p => p.Key, p => p.Value);
+            serviceMap.Add(typeof(PartCatalogue), new PartCatalogue(loaded.SelectMany(m => m.Builder.PhysicalParts)
+                .OrderBy(p => p.Key, StringComparer.Ordinal).ToArray()));
+            serviceMap.Add(typeof(InterventionCatalogue), new InterventionCatalogue(loaded.SelectMany(m => m.Builder.Interventions)
+                .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray()));
+            serviceMap.Add(typeof(OrganismCatalogue), new OrganismCatalogue(loaded.SelectMany(m => m.Builder.Organisms).ToArray()));
+            serviceMap.Add(typeof(MutationEnvironment), new MutationEnvironment(loaded.SelectMany(m => m.Builder.MutationInfluences)
+                .OrderBy(f => f.Key, StringComparer.Ordinal).ToArray()));
+            candidate.Services = serviceMap;
             foreach (var item in loaded) item.Builder.Freeze();
             nextObservations.Freeze();
             nextActions.Freeze();
@@ -301,6 +310,11 @@ public sealed class RuntimeSession : IDisposable
             systemMilliseconds[system.Key] = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             EnsureComponents(world, modules.SelectMany(m => m.Builder.Components));
         }
+        foreach (var finalize in modules.SelectMany(m => m.Builder.Finalizers))
+        {
+            finalize(world);
+            EnsureComponents(world, modules.SelectMany(m => m.Builder.Components));
+        }
         ValidateWorld(world);
         if (world.AllEntities.Any(e => e.Components.Keys.Any(key => !componentKeys.Contains(key))))
             throw new InvalidDataException("A system created an undeclared component.");
@@ -316,7 +330,8 @@ public sealed class RuntimeSession : IDisposable
         ValidateRestoredComponents(saved, modules.SelectMany(m => m.Builder.Components));
         foreach (var module in modules)
             if (!saved.ModuleState.TryGetValue(module.Manifest.Id, out var state) || state.Version != module.Manifest.StateSchemaVersion) throw new InvalidDataException("Invalid restored module schema.");
-        world = saved.Copy(); Revision = revision; LastReward = reward;
+        var services = world.Services;
+        world = saved.Copy(); world.Services = services; Revision = revision; LastReward = reward;
         controller?.ConditionsChanged(revision);
         Notify("restored");
     }
@@ -344,6 +359,9 @@ public sealed class RuntimeSession : IDisposable
     }
     public HomeostasisReport Report() => HomeostasisReport.Measure(modules.SelectMany(m => m.Builder.Drives).SelectMany(p => p(world)), modules.SelectMany(m => m.Builder.Descriptors));
     public RuntimeFrame Snapshot() => Capture(world, Revision);
+    public int EvolutionEventCount => world.EvolutionHistory.Count;
+    public EvolutionEvent[] ReadEvolutionEvents(int offset, int count) =>
+        world.EvolutionHistory.GetRange(offset, Math.Min(count, world.EvolutionHistory.Count - offset)).ToArray();
     public IReadOnlyList<PresentationPackage> PresentationPackages => modules.Select(m => new PresentationPackage(CopyManifest(m.Manifest), m.Directory)).ToArray();
     private static RuntimeFrame Capture(RuntimeWorld state, long revision)
     {

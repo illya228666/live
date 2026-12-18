@@ -2,12 +2,51 @@ using System.Reflection;
 using System.Text.Json;
 using ArtificialLife.Application;
 using ArtificialLife.Core;
+using ArtificialLife.Modules.Evolution;
 using Xunit;
 
 namespace ArtificialLife.Tests;
 
 public sealed partial class MothLifecycleTests
 {
+    [Fact]
+    public void ReproducingMothUsesSharedEvolutionAndPreservesMass()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        var manifest = PublishLifecycle(packages.Options.PackageRoot);
+        var path = Path.Combine(packages.Options.PackageRoot, "pollination", manifest.Version, manifest.Assembly);
+        var assembly = Assembly.Load(File.ReadAllBytes(path));
+        using var pollination = (IRuntimeModule)Activator.CreateInstance(assembly.GetType(manifest.EntryType, throwOnError: true)!)!;
+        var builder = new ModuleBuilder(manifest, new TypeRegistry(8), new TypeRegistry(8));
+        pollination.Register(builder);
+        var world = new RuntimeWorld { Options = new WorldOptions { TimeStep = .25 } };
+        world.State("pollination").Version = 2;
+        var parent = world.CreateEntity(new(20, 20));
+        parent.Components["pollination.moth"] = new() { Version = 2 };
+        AddFlower(world, parent.Position, .99);
+        pollination.Migrate(world, manifest);
+        parent.Require("pollination.moth").Write("reserve", .16);
+        world.State("pollination").Write("lifeInitialMass", .225);
+        using IRuntimeModule evolutionModule = new RuntimeEvolution();
+        var evolution = (IEvolution)evolutionModule;
+        var evolutionBuilder = new ModuleBuilder(new("evolution", "test", 1, "", "")
+        {
+            Settings = JsonSerializer.SerializeToElement(new { mutationProbability = 1, branchThreshold = .01 })
+        }, new TypeRegistry(8), new TypeRegistry(8));
+        evolutionModule.Register(evolutionBuilder);
+        evolutionModule.Migrate(world, null);
+        world.Services = new Dictionary<Type, object>
+        {
+            [typeof(IEvolution)] = evolution,
+            [typeof(PartCatalogue)] = new PartCatalogue([.. builder.PhysicalParts, .. evolutionBuilder.PhysicalParts])
+        };
+        Assert.Single(builder.Systems).Update(world);
+        var child = Assert.Single(world.Entities, e => e.Id != parent.Id && e.Components.ContainsKey("pollination.moth"));
+        Assert.NotNull(EvolutionData.Read(child));
+        Assert.Contains(world.EvolutionHistory, e => e.Kind == "mutation");
+        AssertBalances(world, withSoil: false);
+    }
+
     [Fact]
     public void MothsCanReproduceFromFiniteFlowersThenStarveWithoutRespawn()
     {

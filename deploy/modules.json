@@ -12,6 +12,10 @@
   },
   "modules": [
     {
+      "id": "evolution",
+      "description": "src/ArtificialLife.Modules.Evolution/package.json"
+    },
+    {
       "id": "flora",
       "description": "src/ArtificialLife.Modules.Garden/package.json"
     },

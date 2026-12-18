@@ -46,6 +46,27 @@ h2 { margin: 19px 0 8px; font-size: .9rem; font-weight: 650; }
 .legend li[hidden] { display: none; }
 .mark { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 10px; }
 .last { color: #e4ab92; font-size: .8rem; margin: 18px 0 0; }
+.evolution-panel { margin-top: 24px; padding: 18px; border: 1px solid #365249; border-radius: 12px; background: #162b25; }
+.evolution-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.evolution-header h2 { font: 500 1.5rem Georgia, serif; margin: 0; }
+.evolution-header p, #history-status { color: #afc7b7; font-size: .82rem; margin: 5px 0; }
+.evolution-panel button, .evolution-panel select, .evolution-panel input { font: inherit; color: #d7e8dc; background: #192923; border: 1px solid #365249; border-radius: 6px; padding: 7px 10px; }
+.evolution-panel button, .evolution-panel select { cursor: pointer; }
+.history-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: .8rem; }
+.history-controls input { width: 7rem; }
+#history-property { width: 11rem; }
+.evolution-panel button[aria-pressed="true"] { border-color: #9cc991; background: #243f30; }
+.evolution-panel button:disabled { opacity: .5; cursor: default; }
+.branch-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.branch-list .branch-button { border-inline-start: 4px solid var(--branch-color); text-align: start; }
+.lineage-frame { overflow-x: auto; margin: 8px 0 16px; border: 1px solid #365249; background: #101f1b; border-radius: 8px; }
+#lineage { min-width: 430px; height: auto; }
+#branch-details { font-size: .85rem; }
+#branch-details h3 { margin: 0; }
+#branch-details ul { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 4px 16px; padding-inline-start: 18px; }
+.history-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px solid #365249; padding-top: 12px; }
+.history-events { max-height: 340px; overflow: auto; padding-left: 24px; font-size: .84rem; }
+.history-events li { border-bottom: 1px solid #365249; padding: 6px 0; }
 @media (max-width: 630px) {
   .layout { grid-template-columns: minmax(0, 1fr); gap: 15px; }
   .header { align-items: center; flex-wrap: wrap; margin-bottom: 13px; }
