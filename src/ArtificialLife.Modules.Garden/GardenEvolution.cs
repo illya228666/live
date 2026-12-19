@@ -30,7 +30,7 @@ internal static class GardenEvolution
         var existing = EvolutionData.Read(boar);
         if (existing is not null) return existing;
         double[] genes = boar.Require(BoarLifecycle.Component).Read<double[]>("genes");
-        return EvolutionData.Ensure(world, boar, NewGenome("Кабан", .75,
+        return EvolutionData.Ensure(world, boar, NewGenome("Кабан", BoarLifecycle.AdultMass * BoarLifecycle.Scale(boar.Require(BoarLifecycle.Component)),
             [new("base", "animal-body", null, .7, .7), new("legs", "leg", "base", .3, .3)],
             new Gene("fertility", 0, 1, genes[0], genes[1], .15),
             new Gene("search", 0, 1, genes[2], genes[3], .15)));

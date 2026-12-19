@@ -9,7 +9,7 @@ internal readonly record struct FloraDispersal(double Trait)
     private const string MutationStream = "flora.dispersal";
 
     internal double Distance(double sample) => (6 + sample * 8) * (1 + 0.3 * Trait);
-    // The rest of the parent budget is spent on dispersal outside the soil maintenance cycle.
+    // Integrated growth returns the remainder of the dispersal budget to the parent cell.
     internal double SeedReserve => 0.20 - 0.03 * Trait;
 
     internal static FloraDispersal Read(ComponentData plant) => new(plant.Read<double>(TraitKey));
@@ -26,16 +26,16 @@ internal readonly record struct FloraDispersal(double Trait)
         }
     }
 
-    internal ComponentData CreateOffspring(RuntimeWorld world, double seedInterval, double distance, double? inheritedTrait = null)
+    internal ComponentData CreateOffspring(RuntimeWorld world, double seedInterval, double distance, double? inheritedTrait = null, double seedMassScale = 1)
     {
         var seed = new ComponentData();
-        seed.Write("biomass", SeedReserve);
+        seed.Write("biomass", SeedReserve * seedMassScale);
         seed.Write("seedInSeconds", seedInterval);
         seed.Write(TraitKey, inheritedTrait ?? Math.Clamp(Trait + (2 * world.Random(MutationStream) - 1) * 0.20, -1, 1));
         var state = world.State("flora");
         state.Write("dispersalBirths", state.Read<long>("dispersalBirths") + 1);
         state.Write("dispersalDistance", state.Read<double>("dispersalDistance") + distance);
-        state.Write("dispersalReserve", state.Read<double>("dispersalReserve") + SeedReserve);
+        state.Write("dispersalReserve", state.Read<double>("dispersalReserve") + SeedReserve * seedMassScale);
         state.Write("dispersalParentTrait", state.Read<double>("dispersalParentTrait") + Trait);
         state.Write("dispersalParentTraitDistance", state.Read<double>("dispersalParentTraitDistance") + Trait * distance);
         return seed;

@@ -7,7 +7,9 @@ public sealed class RuntimePollination : IRuntimeModule
 {
     private const string Moth = "pollination.moth", Bloom = "pollination.bloom";
     private const int InitialPopulation = 6;
-    private const double FlightSpeed = 6, VisitRadius = 1.5, PickupMass = 0.04, PickupBiomass = 0.75;
+    private const double FlightSpeed = 6, VisitRadius = 1.5, LegacyPickupMass = 0.04;
+    private double pickupBiomass, recoverySeconds, pickupMass;
+    private bool reintroduce;
     private bool lifecycleEnabled, localNavigation, spreadFounders;
     private double maintenancePerSecond;
 
@@ -16,15 +18,7 @@ public sealed class RuntimePollination : IRuntimeModule
         builder.PhysicalParts.Add(new("insect-body", "Тело", "body", "#b99554"));
         builder.PhysicalParts.Add(new("wing", "Крыло", "wing", "#e9c78a", Lift: 2));
         lifecycleEnabled = builder.Settings.Boolean("mothLifecycle");
-        if (lifecycleEnabled) builder.Organisms.Add(new("Мотылёк", (world, position) =>
-        {
-            var moth = CreateMoth(world, position, 0, 0);
-            MothMetabolism.SetMass(moth.Require(Moth), MothMetabolism.InitialReserve);
-            var state = world.State("pollination");
-            state.Write("lifeInitialMass", state.Read<double>("lifeInitialMass") + MothMetabolism.BodyMass + MothMetabolism.InitialReserve);
-            GardenEvolution.Moth(world, moth);
-            return moth;
-        }, (world, moth, amount) =>
+        if (lifecycleEnabled) builder.Organisms.Add(new("Мотылёк", CreateFounder, (world, moth, amount) =>
         {
             var data = moth.Require(Moth);
             data.Write("bodyMass", data.Read<double>("bodyMass") + amount);
@@ -33,6 +27,13 @@ public sealed class RuntimePollination : IRuntimeModule
         }, moth => moth.Require(Moth).Read<double>("bodyMass")));
         localNavigation = builder.Settings.Boolean("mothLocalNavigation");
         spreadFounders = builder.Settings.Boolean("spreadFounders");
+        reintroduce = builder.Settings.Boolean(LocalReintroduction.Setting);
+        pickupMass = builder.Settings.Number("pickupMass", LegacyPickupMass);
+        pickupBiomass = builder.Settings.Number("flowerMass", .75);
+        recoverySeconds = builder.Settings.Number("flowerRecoverySeconds", 0);
+        if (!double.IsFinite(pickupBiomass) || pickupBiomass <= pickupMass || !double.IsFinite(pickupMass) || pickupMass <= 0 ||
+            !double.IsFinite(recoverySeconds) || recoverySeconds < 0)
+            throw new InvalidDataException("Invalid flower availability settings.");
         maintenancePerSecond = builder.Settings.Number("mothMaintenancePerSecond", MothMetabolism.DefaultMaintenancePerSecond);
         if (!double.IsFinite(maintenancePerSecond) || maintenancePerSecond <= 0)
             throw new InvalidDataException("Pollination mothMaintenancePerSecond must be positive and finite.");
@@ -50,7 +51,13 @@ public sealed class RuntimePollination : IRuntimeModule
             KeyValuePair.Create("cargoCollected", frame.ModuleState["pollination"].Read<double>("cargoCollected")),
             KeyValuePair.Create("cargoDeposited", frame.ModuleState["pollination"].Read<double>("cargoDeposited")),
             KeyValuePair.Create("cargoOnBoard", frame.Entities.Sum(e => e.Components.TryGetValue(Moth, out var data) ? data.Read<double>("cargo") : 0)) });
-        if (lifecycleEnabled) builder.Metrics.Add(MeasureLifecycle);
+        if (lifecycleEnabled)
+        {
+            builder.Metrics.Add(MeasureLifecycle);
+            builder.Finalizers.Add(world => LocalReintroduction.Release(world, world.State("pollination"), Moth,
+                InitialPopulation, MothMetabolism.BodyMass + MothMetabolism.InitialReserve, MothNavigation.Radius,
+                position => CreateFounder(world, position)));
+        }
         if (localNavigation) builder.Metrics.Add(MothNavigation.Measure);
     }
 
@@ -65,7 +72,7 @@ public sealed class RuntimePollination : IRuntimeModule
             {
                 var data = moth.Require(Moth);
                 // Legacy collection already deducted this mass from the donor.
-                double cargo = data.Read<bool>("pollen") ? PickupMass : 0;
+                double cargo = data.Read<bool>("pollen") ? LegacyPickupMass : 0;
                 data.Write("cargo", cargo);
                 data.Values.Remove("pollen");
                 data.Version = 2;
@@ -91,12 +98,23 @@ public sealed class RuntimePollination : IRuntimeModule
             }
         }
         if (!lifecycleEnabled) return;
+        LocalReintroduction.Schedule(world, previous, state, reintroduce, Moth);
         var existingMoths = world.Entities.Where(e => e.Components.ContainsKey(Moth)).Select(e => e.Require(Moth));
         foreach (var data in existingMoths.Where(data => !data.Values.ContainsKey("bodyMass")))
         {
             MothMetabolism.SetMass(data, MothMetabolism.InitialReserve);
             state.Write("lifeInitialMass", state.Read<double>("lifeInitialMass") + (MothMetabolism.BodyMass + MothMetabolism.InitialReserve));
         }
+    }
+
+    private static RuntimeEntity CreateFounder(RuntimeWorld world, Position position)
+    {
+        var moth = CreateMoth(world, position, 0, 0);
+        MothMetabolism.SetMass(moth.Require(Moth), MothMetabolism.InitialReserve);
+        var state = world.State("pollination");
+        state.Write("lifeInitialMass", state.Read<double>("lifeInitialMass") + MothMetabolism.BodyMass + MothMetabolism.InitialReserve);
+        GardenEvolution.Moth(world, moth);
+        return moth;
     }
 
     private static RuntimeEntity CreateMoth(RuntimeWorld world, Position position, double heading, double rest)
@@ -123,6 +141,7 @@ public sealed class RuntimePollination : IRuntimeModule
             KeyValuePair.Create("lifeInitialMass", state.Read<double>("lifeInitialMass")),
             KeyValuePair.Create("births", (double)state.Read<long>("births")),
             KeyValuePair.Create("deaths", (double)state.Read<long>("deaths")),
+            KeyValuePair.Create("reintroductionMass", state.Read<double>("reintroductionMass")),
             KeyValuePair.Create("dormantFounders", (double)moths.Count(moth => moth.Read<bool>("founderDormant"))),
             KeyValuePair.Create("liveBodyMass", moths.Sum(moth => moth.Read<double>("bodyMass"))),
             KeyValuePair.Create("liveReserve", moths.Sum(moth => moth.Read<double>("reserve"))),
@@ -140,7 +159,7 @@ public sealed class RuntimePollination : IRuntimeModule
         var state = world.State("pollination");
         var metabolism = lifecycleEnabled ? new MothMetabolism(world, state, maintenancePerSecond) : null;
         var plants = world.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
-        bool hasMatureFlower = lifecycleEnabled && plants.Any(plant => plant.Require("flora.plant").Read<double>("biomass") >= PickupBiomass);
+        bool hasMatureFlower = lifecycleEnabled && plants.Any(plant => plant.Require("flora.plant").Read<double>("biomass") >= pickupBiomass);
         int searchingMoths = 0;
         foreach (var plant in plants)
             plant.Require(Bloom).Write("glow", plant.Require(Bloom).Read<double>("glow") * Math.Exp(-dt / 8));
@@ -162,14 +181,14 @@ public sealed class RuntimePollination : IRuntimeModule
             data.Write("restInSeconds", rest);
             if (rest > 0 || (!localNavigation && plants.Length == 0)) continue;
             var target = localNavigation
-                ? MothNavigation.FindTarget(world, moth, data, plants, cargo, PickupBiomass)
+                ? MothNavigation.FindTarget(world, moth, data, plants, cargo, pickupBiomass)
                 : plants.FirstOrDefault(e => e.Id == data.Read<long>("target"));
             if (localNavigation && target is null && cargo > 0 && genome is not null &&
                 genome.Value("food.allocation") > .5)
             {
                 metabolism!.UseRemainingCargo(data);
                 cargo = data.Read<double>("cargo");
-                target = MothNavigation.FindTarget(world, moth, data, plants, cargo, PickupBiomass);
+                target = MothNavigation.FindTarget(world, moth, data, plants, cargo, pickupBiomass);
             }
             if (localNavigation && target is null)
             {
@@ -216,9 +235,10 @@ public sealed class RuntimePollination : IRuntimeModule
                 bloom.Write("lastDepositAt", world.Time);
                 bloom.Write("lastDepositMass", added);
             }
-            else if (cargo == 0 && biomass >= PickupBiomass)
+            else if (cargo == 0 && biomass >= pickupBiomass && target.Require(Bloom).Read<double>("nextPickupAt") <= world.Time)
             {
-                double remaining = biomass - PickupMass;
+                double remaining = biomass - pickupMass;
+                if (recoverySeconds > 0) target.Require(Bloom).Write("nextPickupAt", world.Time + recoverySeconds);
                 double collected = biomass - remaining;
                 plantData.Write("biomass", remaining);
                 data.Write("cargo", collected);

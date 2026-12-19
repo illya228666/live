@@ -12,7 +12,8 @@ internal static class MothNavigation
     {
         var eligible = plants.Where(plant => plant.Position.DistanceTo(moth.Position) <= Radius &&
             (cargo > 0 ? plant.Require("flora.plant").Read<double>("biomass") < DepositBelow
-                       : plant.Require("flora.plant").Read<double>("biomass") >= pickupBiomass)).ToArray();
+                       : plant.Require("flora.plant").Read<double>("biomass") >= pickupBiomass &&
+                         plant.Require("pollination.bloom").Read<double>("nextPickupAt") <= world.Time)).ToArray();
         long targetId = data.Read<long>("target");
         long lastFlower = data.Read<long>("lastFlower");
         return eligible.FirstOrDefault(plant => plant.Id == targetId) ??

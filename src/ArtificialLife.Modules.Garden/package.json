@@ -4,10 +4,10 @@
   "packages": [
     {
       "manifest": {
-        "id": "flora", "version": "1.5.1", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "flora", "version": "1.6.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeFlora",
         "provides": ["flora", "flora.soil-exchange"], "requires": ["nutrition", "vision.appearance"],
-        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "habitatDiagnostics": true, "crowdingRadius": 8.0, "competitionRampSeconds": 375, "canopyShadeStrength": 0.9, "canopyRampSeconds": 180, "resourceGrowth": true, "rootRadius": 8.0, "initialPlantCount": 36, "initialPlantMass": 0.95},
+        "schemas": {"flora.plant": 1}, "stateSchemaVersion": 1, "settings": {"heritableDispersal": true, "habitatDiagnostics": true, "crowdingRadius": 8.0, "competitionRampSeconds": 375, "canopyShadeStrength": 0.9, "canopyRampSeconds": 180, "resourceGrowth": true, "seedMaturityMass": 0.18, "seedIntervalSeconds": 1500, "seedSpacing": 7.5, "seedMassScale": 0.5, "productiveLifetimeSeconds": 12000, "rootRadius": 8.0, "initialPlantCount": 36, "initialPlantMass": 0.95},
         "visuals": [{"key": "plant", "component": "flora.plant", "scene": "res://@id@/@version@/flora.tscn", "sprite": "assets/plant-sprite.png", "layer": 55, "color": "89bf6a",
           "browser": {"label": "Растение", "slot": "body", "size": 3.8},
           "bindings": [{"property": "scale", "component": "flora.plant", "field": "biomass", "scale": 0.65, "offset": 0.35}]}]
@@ -17,11 +17,11 @@
     },
     {
       "manifest": {
-        "id": "grazing", "version": "1.2.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "grazing", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeGrazing",
         "provides": ["grazing"], "requires": ["flora", "wildlife"],
         "schemas": {"grazing.animal": 1, "grazing.scar": 1, "grazing.boar-life": 1}, "stateSchemaVersion": 1,
-        "settings": {"nutrientReturnFraction": 0.5, "boarLifecycle": true},
+        "settings": {"nutrientReturnFraction": 0.5, "boarLifecycle": true, "boarMassScale": 0.13, "firstGrazingSeconds": 25, "minimumForage": 0.23, "leanForage": 0.155, "maximumLitter": 4, "maternalRecoverySeconds": 660, "reintroduceFromForage": true},
         "visuals": [
           {"key": "grazer", "component": "grazing.animal", "scene": "res://@id@/@version@/grazer.tscn", "layer": 76,
             "bindings": [{"property": "rotation", "component": "wildlife.boar", "field": "heading"}, {"property": "alpha", "component": "grazing.animal", "field": "hunger", "scale": 0.6, "offset": 0.4}]},
@@ -36,10 +36,10 @@
     },
     {
       "manifest": {
-        "id": "pollination", "version": "1.3.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "pollination", "version": "1.4.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimePollination",
         "provides": ["pollination"], "requires": ["flora", "grazing", "vision.appearance"],
-        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true, "mothMaintenancePerSecond": 0.0007, "spreadFounders": true},
+        "schemas": {"pollination.moth": 2, "pollination.bloom": 1}, "stateSchemaVersion": 2, "settings": {"mothLifecycle": true, "mothLocalNavigation": true, "mothMaintenancePerSecond": 0.0007, "flowerRecoverySeconds": 32, "flowerMass": 0.14, "pickupMass": 0.022, "reintroduceFromForage": true, "spreadFounders": true},
         "visuals": [
           {"key": "moth", "component": "pollination.moth", "scene": "res://@id@/@version@/moth.tscn", "sprite": "assets/moth-sprite.png", "layer": 80, "color": "f2d5a3",
             "browser": {"label": "Мотылёк", "slot": "body", "size": 2.7},
@@ -59,9 +59,9 @@
     },
     {
       "manifest": {
-        "id": "soil", "version": "1.1.0", "apiVersion": 1, "supportsWorldOnly": true,
+        "id": "soil", "version": "1.2.0", "apiVersion": 1, "supportsWorldOnly": true,
         "entryType": "ArtificialLife.Modules.Garden.RuntimeSoil",
-        "provides": ["soil"], "requires": ["flora.soil-exchange"], "schemas": {"soil.root": 1}, "settings": {"mineralExchangePerSecond": 0.012, "resourceUptakePerSecond": 0.016},
+        "provides": ["soil"], "requires": ["flora.soil-exchange"], "schemas": {"soil.root": 1}, "settings": {"mineralizationPerSecond": 0.075, "mineralExchangePerSecond": 0.24, "resourceUptakePerSecond": 0.016},
         "visuals": [
           {"key": "root-uptake", "component": "soil.root", "layer": 54, "color": "9fce87",
             "browser": {"primitive": "glow", "size": 7.2, "only": true},

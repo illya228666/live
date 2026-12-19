@@ -6,16 +6,28 @@ namespace ArtificialLife.Modules.Garden;
 public sealed class RuntimeGrazing : IRuntimeModule
 {
     private const string Id = "grazing", Grazer = "grazing.animal", Scar = "grazing.scar";
-    private const double BiteRadius = 4, SearchRadius = 32, BiteSize = 0.42;
+    internal const double SearchRadius = 32;
+    private const double BiteRadius = 4, BiteSize = 0.42;
     private const double ReserveCapacity = 0.6, ReturnHalfLifeSeconds = 20;
-    private double nutrientReturnFraction;
-    private bool boarLifecycle;
+    private double nutrientReturnFraction, massScale;
+    private bool boarLifecycle, reintroduce;
+    private BoarDiet diet = new();
 
     public void Register(ModuleBuilder builder)
     {
         builder.PhysicalParts.Add(new("animal-body", "Туловище", "body", "#9d8064", Fibres: 1));
         builder.PhysicalParts.Add(new("leg", "Опора", "leg", "#a98b71", Support: 1 / .3));
         nutrientReturnFraction = builder.Settings.Number("nutrientReturnFraction", 0);
+        double forage = builder.Settings.Number("minimumForage", .45);
+        diet = new(builder.Settings.Number("firstGrazingSeconds", 60), forage, builder.Settings.Number("leanForage", forage),
+            builder.Settings.Integer("maximumLitter", 6), builder.Settings.Number("maternalRecoverySeconds", 180));
+        if (!double.IsFinite(diet.FirstGrazing + diet.MinimumForage + diet.LeanForage + diet.Recovery) || diet.FirstGrazing < 0 ||
+            diet.LeanForage <= .12 || diet.LeanForage > diet.MinimumForage || diet.MaximumLitter is < 2 or > 6 || diet.Recovery < 180)
+            throw new InvalidDataException("Invalid boar feeding or reproduction settings.");
+        massScale = builder.Settings.Number("boarMassScale", 1);
+        if (!double.IsFinite(massScale) || massScale is <= 0 or > 1)
+            throw new InvalidDataException("Boar mass scale must be in (0,1].");
+        reintroduce = builder.Settings.Boolean(LocalReintroduction.Setting);
         boarLifecycle = builder.Settings.Boolean("boarLifecycle");
         if (boarLifecycle) builder.Organisms.Add(new("Кабан", BoarLifecycle.CreateFounder, (world, entity, amount) =>
         {
@@ -34,7 +46,11 @@ public sealed class RuntimeGrazing : IRuntimeModule
         if (boarLifecycle || builder.Manifest.Schemas.ContainsKey(BoarLifecycle.Component))
             builder.Components.Add(new(BoarLifecycle.Component, 1, (_, _) => false, (_, _, _) => { }));
         builder.Systems.Add(new("grazing.feed", Update, ["flora.grow", "wildlife.move"]));
-        if (boarLifecycle) builder.Metrics.Add(BoarLifecycle.Measure);
+        if (boarLifecycle)
+        {
+            builder.Metrics.Add(BoarLifecycle.Measure);
+            builder.Finalizers.Add(BoarLifecycle.Reintroduce);
+        }
         builder.Metrics.Add(frame => new[] {
             KeyValuePair.Create("bites", (double)frame.ModuleState[Id].Read<long>("bites")),
             KeyValuePair.Create("hungry", (double)frame.Entities.Count(e => e.Components.TryGetValue(Grazer, out var data) && data.Read<double>("hunger") >= 0.35)),
@@ -50,6 +66,10 @@ public sealed class RuntimeGrazing : IRuntimeModule
         var state = world.State(Id);
         if (boarLifecycle)
         {
+            LocalReintroduction.Schedule(world, previous, state, reintroduce, BoarLifecycle.Component);
+            // A living herd keeps its mass unit, including energy already committed to litters.
+            if (!state.Read<bool>("lifecycleInstalled") || !world.Entities.Any(e => e.Components.ContainsKey(BoarLifecycle.Component)))
+                state.Write("massScale", massScale);
             // Same-batch migrations may run before Wildlife. Its movement system
             // always runs before feeding, so a first step can finish that install.
             if (world.ModuleState.ContainsKey("wildlife"))
@@ -68,7 +88,7 @@ public sealed class RuntimeGrazing : IRuntimeModule
         if (needsFounders) BoarLifecycle.Install(world, state);
         world.ModuleState.TryGetValue(RuntimeSoil.Id, out var soilState);
         SoilExchange? soil = null;
-        var lifecycle = boarLifecycle ? new BoarLifecycle(world, state, Deposit) : null;
+        var lifecycle = boarLifecycle ? new BoarLifecycle(world, state, Deposit, diet) : null;
         double consumed = 0, returned = 0, externalized = 0;
         var plants = world.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
         foreach (var plant in plants)
@@ -94,9 +114,8 @@ public sealed class RuntimeGrazing : IRuntimeModule
                 BoarLifecycle.RequireMovement(animal, world.Age);
             double hunger = life is null ? Math.Min(1, data.Read<double>("hunger") + 0.012 * dt) : BoarLifecycle.Hunger(life);
             double biteIn = Math.Max(0, data.Read<double>("biteInSeconds") - dt);
-            var food = life is null || BoarLifecycle.CanGraze(world, life)
-                ? FindFood(animal, plants) : null;
-            if ((life is null ? hunger >= 0.35 : BoarLifecycle.WantsFood(life)) && food is not null)
+            bool feeding = life is null ? hunger >= 0.35 : lifecycle!.CanGraze(life) && BoarLifecycle.WantsFood(life);
+            if (feeding && FindFood(animal, plants, diet.ForageThreshold(hunger)) is { } food)
             {
                 // Only choose a direction; Wildlife still owns speed, turn limits, collisions and RNG.
                 if (life is null)
@@ -105,13 +124,20 @@ public sealed class RuntimeGrazing : IRuntimeModule
                 {
                     var plant = food.Require("flora.plant");
                     double before = plant.Read<double>("biomass");
-                    double after = Math.Max(0.12, before - BiteSize * (life is null ? 1 : BoarLifecycle.BodyScale(life)));
+                    double after = Math.Max(0.12, before - BiteSize * (life is null ? 1 : BoarLifecycle.BodyScale(life) * BoarLifecycle.Scale(life)));
                     plant.Write("biomass", after);
                     double removed = before - after;
                     double stored = Math.Min(ReserveCapacity - reserve, removed * nutrientReturnFraction);
                     double assimilated = life is null ? 0 : lifecycle!.Assimilate(life, (removed - stored) * 0.8);
                     consumed += removed;
-                    externalized += removed - stored - assimilated;
+                    // Unassimilated fragments stay at the bite site. The gut load travels separately.
+                    double residue = removed - stored - assimilated;
+                    if (soilState is not null && life is not null)
+                    {
+                        Deposit(animal.Position, residue);
+                        returned += residue;
+                    }
+                    else externalized += residue;
                     reserve += stored;
                     food.Require(Scar).Write("pressure", 1.0);
                     hunger = life is null ? Math.Max(0, hunger - 0.38) : BoarLifecycle.Hunger(life);
@@ -138,8 +164,8 @@ public sealed class RuntimeGrazing : IRuntimeModule
         }
     }
 
-    internal static RuntimeEntity? FindFood(RuntimeEntity animal, RuntimeEntity[] plants) => plants
-        .Where(e => e.Require("flora.plant").Read<double>("biomass") >= 0.45 &&
+    internal static RuntimeEntity? FindFood(RuntimeEntity animal, RuntimeEntity[] plants, double minimum) => plants
+        .Where(e => e.Require("flora.plant").Read<double>("biomass") >= minimum &&
             e.Position.DistanceTo(animal.Position) <= SearchRadius)
         .MinBy(e => e.Position.DistanceTo(animal.Position));
 }

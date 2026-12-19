@@ -11,6 +11,50 @@ public sealed class BoarLifecycleTests(ITestOutputHelper output)
     private const string Life = "grazing.boar-life";
     private static readonly PackageReference Candidate = new("grazing", "1.2.0");
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OneTimeReintroductionDebitsOnlyAvailableForageAndSurvivesRestore(bool enough)
+    {
+        using var packages = NewCatalogue();
+        using var world = Start(packages, seed: 1, rich: enough, withSoil: true);
+        foreach (var boar in Animals(world)) boar.Require(Life).Write("diesAt", 0.0);
+        world.AdvanceWorld();
+        Assert.Empty(Animals(world));
+        var catalog = new PackageCatalog(packages.Options.PackageRoot);
+        var upgrade = new PackageReference("grazing", "2.0.0");
+        var manifest = catalog.Read(Candidate) with
+        {
+            Version = upgrade.Version,
+            Settings = JsonSerializer.SerializeToElement(new
+            {
+                boarLifecycle = true, nutrientReturnFraction = .5, boarMassScale = .13,
+                reintroduceFromForage = true, firstGrazingSeconds = 25, maximumLitter = 4,
+                minimumForage = .23, leanForage = .155, maternalRecoverySeconds = 660
+            })
+        };
+        string target = catalog.DirectoryFor(upgrade);
+        Directory.CreateDirectory(target);
+        GardenTests.GardenPackages.CopyLogic(catalog.DirectoryFor(Candidate), target, manifest);
+        WorldCheckpoint.Atomic(Path.Combine(target, "module.json"), manifest);
+        var result = world.Activate(new("balance", [upgrade]));
+        Assert.True(result.Accepted, result.Message);
+        double Forage() => State(world).Entities.Where(e => e.Components.ContainsKey("flora.plant"))
+            .Sum(e => e.Require("flora.plant").Read<double>("biomass"));
+        double before = Forage();
+        world.AdvanceWorld();
+        double released = world.CaptureMetrics()["grazing:reintroductionMass"];
+        Assert.Equal(enough ? 4 : 0, Animals(world).Length);
+        Assert.Equal(before - Forage(), released, 10);
+        Assert.Equal(world.CaptureMetrics()["grazing:liveBoarMass"], released, 10);
+        AssertBalance(world);
+        GardenTests.AssertExactContinuation(world);
+        Assert.Equal(released, world.CaptureMetrics()["grazing:reintroductionMass"]);
+        if (enough) Assert.True(world.CaptureMetrics()["grazing:consumedMass"] > 0);
+        Assert.Equal(0, world.CaptureMetrics()["grazing:externalizedMass"]);
+        AssertBalance(world);
+    }
+
     [Fact]
     public void FreshWorldWithBothPackagesCreatesTheFoundingPairOnItsFirstStep()
     {

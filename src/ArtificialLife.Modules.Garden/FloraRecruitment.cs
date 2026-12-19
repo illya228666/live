@@ -11,10 +11,10 @@ internal sealed class FloraRecruitment
     internal int MatureParents => donors.Length;
     internal int ReadyParents { get; }
 
-    internal FloraRecruitment(EntitySnapshot[] plants, bool heritable, int cap)
+    internal FloraRecruitment(EntitySnapshot[] plants, bool heritable, int cap, double seedMaturityMass)
     {
         hasCapacity = plants.Length < cap;
-        donors = plants.Where(p => p.Components[RuntimeFlora.Plant].Read<double>("biomass") >= FloraHabitat.MatureMass)
+        donors = plants.Where(p => p.Components[RuntimeFlora.Plant].Read<double>("biomass") >= seedMaturityMass)
             .Select(p =>
             {
                 var cell = p.Components[RuntimeFlora.Plant];

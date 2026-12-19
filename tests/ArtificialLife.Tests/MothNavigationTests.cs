@@ -8,6 +8,65 @@ namespace ArtificialLife.Tests;
 
 public sealed partial class MothLifecycleTests
 {
+    [Fact]
+    public void AFlowerCanFundOnlyOnePickupDuringRecovery()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        var manifest = PublishLocalNavigation(packages.Options.PackageRoot) with
+        {
+            Settings = JsonSerializer.SerializeToElement(new
+            {
+                mothLifecycle = true, mothLocalNavigation = true, flowerRecoverySeconds = 32,
+                flowerMass = .14, pickupMass = .022
+            })
+        };
+        using var module = LoadNavigation(packages.Options.PackageRoot, manifest);
+        var builder = new ModuleBuilder(manifest, new TypeRegistry(8), new TypeRegistry(8));
+        module.Register(builder);
+        var world = new RuntimeWorld { Agent = null! };
+        var site = new Position(20, 20);
+        AddNavigatingMoth(world, site, 0);
+        AddNavigatingMoth(world, site, 0);
+        var donor = AddFlower(world, site, .2);
+        module.Migrate(world, manifest);
+        var step = Assert.Single(builder.Systems).Update;
+        step(world);
+        Assert.Equal(.178, donor.Require("flora.plant").Read<double>("biomass"), 11);
+        Assert.Equal(1, world.State("pollination").Read<int>("searchingMoths"));
+        Assert.Equal(32, donor.Require("pollination.bloom").Read<double>("nextPickupAt"));
+        AssertBalances(world, withSoil: false);
+    }
+
+    [Fact]
+    public void MothReintroductionIsLocalPaidAndNeverRepeated()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        var old = PublishLocalNavigation(packages.Options.PackageRoot);
+        var manifest = old with { Settings = JsonSerializer.SerializeToElement(new
+            { mothLifecycle = true, mothLocalNavigation = true, reintroduceFromForage = true }) };
+        using var module = LoadNavigation(packages.Options.PackageRoot, manifest);
+        var builder = new ModuleBuilder(manifest, new TypeRegistry(8), new TypeRegistry(8));
+        module.Register(builder);
+        var world = new RuntimeWorld { Agent = null! };
+        var state = world.State("pollination");
+        state.Version = 2;
+        var donor = AddFlower(world, new(5, 5), .4);
+        var distant = AddFlower(world, new(75, 75), .2);
+        module.Migrate(world, old);
+        var release = Assert.Single(builder.Finalizers);
+        release(world);
+        Assert.Equal(.245, donor.Require("flora.plant").Read<double>("biomass"), 12);
+        Assert.Equal(.2, distant.Require("flora.plant").Read<double>("biomass"));
+        Assert.Equal(.155, state.Read<double>("reintroductionMass"), 12);
+        AssertBalances(world, withSoil: false);
+        var moth = Assert.Single(world.Entities, e => e.Components.ContainsKey("pollination.moth"));
+        world.Entities.Remove(moth);
+        donor.Require("flora.plant").Write("biomass", 1.0);
+        module.Migrate(world, old);
+        release(world);
+        Assert.DoesNotContain(world.Entities, e => e.Components.ContainsKey("pollination.moth"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

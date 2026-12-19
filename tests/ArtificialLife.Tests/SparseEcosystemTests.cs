@@ -10,6 +10,35 @@ namespace ArtificialLife.Tests;
 public sealed class SparseEcosystemTests
 {
     [Fact]
+    public void SmallSeedsAndSenescingPlantsKeepMineralsAndWaterInCirculation()
+    {
+        var world = new RuntimeWorld { Agent = null! };
+        using var weather = new RuntimeWaterCycle();
+        weather.Migrate(world, null);
+        var soil = world.State("soil");
+        soil.Write("mineral", new double[256]);
+        soil.Write("organic", new double[256]);
+        soil.Write("uptakePerSecond", .016);
+        var parent = Plant(world, new(50, 50), .25, 0);
+        var grow = Grow(new { resourceGrowth = true, heritableDispersal = true, seedMassScale = .5,
+            seedMaturityMass = .205, productiveLifetimeSeconds = 12000 });
+        grow(world);
+        Assert.Equal(.1, world.State("flora").Read<double>("dispersalReserve"), 11);
+        Assert.InRange(parent.Require("flora.plant").Read<double>("senescenceAt"), 7800, 16200);
+        var plants = world.Entities.Where(e => e.Components.ContainsKey("flora.plant")).ToArray();
+        Assert.Equal(2, plants.Length);
+        Assert.Equal(.25, plants.Sum(Mass) + soil.Read<double[]>("organic").Sum(), 11);
+        foreach (var plant in plants) plant.Require("flora.plant").Write("senescenceAt", 0.0);
+        soil.Write("mineral", Enumerable.Repeat(1.0, 256).ToArray());
+        for (int step = 0; step < 200; step++) grow(world);
+        Assert.DoesNotContain(world.Entities, e => e.Components.ContainsKey("flora.plant"));
+        Assert.Equal(256.25, soil.Read<double[]>("organic").Sum() + soil.Read<double[]>("mineral").Sum(), 10);
+        var water = world.State("water-cycle");
+        Assert.Equal(water.Read<double>("totalWater"), water.Read<double>("vapor") + world.Entities
+            .Sum(e => e.Components.TryGetValue("water-cycle.ground", out var d) ? d.Read<double>("wetness") : 0), 11);
+    }
+
+    [Fact]
     public void FreshWorldSowsOneFounderPerZoneAndRestoresWithoutResowing()
     {
         using var packages = new GardenTests.GardenPackages(floraSettings: new

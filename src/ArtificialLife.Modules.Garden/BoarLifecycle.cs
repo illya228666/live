@@ -4,17 +4,29 @@ using System.Text.Json;
 
 namespace ArtificialLife.Modules.Garden;
 
-internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Action<Position, double> deposit)
+internal readonly record struct BoarDiet(double FirstGrazing, double MinimumForage, double LeanForage,
+    int MaximumLitter, double Recovery)
+{
+    // As reserves fall, accept smaller stands. The same threshold governs steering and biting.
+    internal double ForageThreshold(double hunger) =>
+        MinimumForage - (MinimumForage - LeanForage) * Math.Clamp((hunger - .4) / .35, 0, 1);
+}
+
+internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Action<Position, double> deposit, BoarDiet diet)
 {
     internal const string Component = "grazing.boar-life";
     private const string Boar = "wildlife.boar", Appearance = "vision.appearance", Stream = "grazing";
-    private const double Gestation = 240, Weaning = 180, FirstGrazing = 60, Maturity = 840;
-    private const double AdultMass = 0.75, FounderReserve = 2.4, GestationMass = 1.0, MateRadius = 24, ContactRadius = 3;
+    private const double Gestation = 240, Weaning = 180, Maturity = 840;
+    internal const double AdultMass = 0.75;
+    private const double FounderReserve = 2.4, GestationMass = 1.0, MateRadius = 24, ContactRadius = 3;
+    private double Unit { get; } = ledger.Read("massScale", 1.0);
+    internal static double Scale(ComponentData life) => life.Read("massScale", 1.0);
     private double Dt => world.Options.TimeStep;
 
     internal static void Install(RuntimeWorld world, ComponentData ledger)
     {
         if (ledger.Read<bool>("lifecycleInstalled")) return;
+        double unit = ledger.Read("massScale", 1.0);
         var founders = world.Entities.Where(e => e.Components.ContainsKey(Boar)).OrderBy(e => e.Id).ToList();
         if (founders.Count == 1)
         {
@@ -30,9 +42,9 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
             var founder = founders[i];
             double[] genes = [0.55, 0.70, 0.2, 0.65];
             if (i % 2 == 1) genes = [0.40, 0.85, 0.35, 0.90];
-            AddLife(world, founder, female: i % 2 == 0, genes, AdultMass, FounderReserve, Maturity, 0, 0, 0);
+            AddLife(world, founder, female: i % 2 == 0, genes, AdultMass * unit, FounderReserve * unit, Maturity, 0, 0, 0);
         }
-        ledger.Write("founderMass", founders.Count * (AdultMass + FounderReserve));
+        ledger.Write("founderMass", founders.Count * unit * (AdultMass + FounderReserve));
         ledger.Write("founders", (long)founders.Count);
         ledger.Write("lifecycleInstalled", true);
     }
@@ -53,16 +65,33 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         return animal;
     }
 
-    internal static RuntimeEntity CreateFounder(RuntimeWorld world, Position position)
+    internal static void Reintroduce(RuntimeWorld world)
+    {
+        var state = world.State(Stream);
+        double pairMass = 2 * (AdultMass + FounderReserve) * state.Read("massScale", 1.0);
+        LocalReintroduction.Release(world, state, Component, 2, pairMass, RuntimeGrazing.SearchRadius, site =>
+        {
+            CreateFounder(world, site, true);
+            CreateFounder(world, site, false);
+        });
+    }
+
+    internal static RuntimeEntity CreateFounder(RuntimeWorld world, Position position) =>
+        CreateFounder(world, position, null);
+
+    private static RuntimeEntity CreateFounder(RuntimeWorld world, Position position, bool? female)
     {
         var template = new RuntimeEntity();
         template.Components[Appearance] = new();
         template.Require(Appearance).Write("type", "vision.appearance.boar.v1");
         template.Require(Appearance).Write("diameter", 4.0);
         var animal = CreateBoar(world, position, template);
-        AddLife(world, animal, world.Random(Stream) < .5, [.55, .70, .2, .65], AdultMass, FounderReserve, Maturity, 0, 0, 0);
+        double unit = world.State(Stream).Read("massScale", 1.0);
+        double[] genes = female == false ? [.40, .85, .35, .90] : [.55, .70, .2, .65];
+        AddLife(world, animal, female ?? world.Random(Stream) < .5, genes, AdultMass * unit,
+            FounderReserve * unit, Maturity, 0, 0, 0);
         var ledger = world.State("grazing");
-        ledger.Write("founderMass", ledger.Read<double>("founderMass") + AdultMass + FounderReserve);
+        ledger.Write("founderMass", ledger.Read<double>("founderMass") + unit * (AdultMass + FounderReserve));
         ledger.Write("founders", ledger.Read<long>("founders") + 1);
         ledger.Write("founderArrivals", ledger.Read<long>("founderArrivals") + 1);
         GardenEvolution.Boar(world, animal);
@@ -74,6 +103,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
     {
         var life = new ComponentData();
         animal.Components.Add(Component, life);
+        life.Write("massScale", world.State(Stream).Read("massScale", 1.0));
         life.Write("female", female);
         life.Write("genes", genes);
         life.Write("bornAt", world.Time - age);
@@ -90,12 +120,12 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         Resize(animal, life);
     }
 
-    internal static double BodyScale(ComponentData life) => Math.Clamp(Math.Sqrt(life.Read<double>("bodyMass") / AdultMass), 0.25, 1);
-    private static double Capacity(ComponentData life) => 0.8 + 1.6 * BodyScale(life);
+    internal static double BodyScale(ComponentData life) => Math.Clamp(Math.Sqrt(life.Read<double>("bodyMass") / (AdultMass * Scale(life))), 0.25, 1);
+    private static double Capacity(ComponentData life) => (0.8 + 1.6 * BodyScale(life)) * Scale(life);
     internal static double Hunger(ComponentData life) => Math.Clamp(1 - life.Read<double>("energy") / Capacity(life), 0, 1);
     internal static bool WantsFood(ComponentData life) => Hunger(life) >= 0.35 ||
         (NeedsFirstMeal(life) && Hunger(life) >= 0.05);
-    internal static bool CanGraze(RuntimeWorld world, ComponentData life) => Age(world, life) >= FirstGrazing;
+    internal bool CanGraze(ComponentData life) => Age(world, life) >= diet.FirstGrazing;
     internal static void RequireMovement(RuntimeEntity animal, long age)
     {
         if (animal.Require(Boar).Read<long>("movementAge", -1) != age)
@@ -160,8 +190,8 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         double mass = life.Read<double>("bodyMass");
         double energy = life.Read<double>("energy");
         double traveled = animal.Require(Boar).Read<double>("distanceTraveled");
-        double upkeep = (0.001 + 0.0016 * BodyScale(life)) * Dt;
-        double travelCost = Math.Min(Math.Max(0, energy - upkeep), 0.0012 * traveled);
+        double upkeep = (0.001 + 0.0016 * BodyScale(life)) * Unit * Dt;
+        double travelCost = Math.Min(Math.Max(0, energy - upkeep), 0.0012 * Unit * traveled);
         double cost = Math.Min(energy, upkeep) + travelCost;
         if (life.Read<bool>("searching") && traveled > 0)
         {
@@ -173,7 +203,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         bool old = world.Time >= life.Read<double>("diesAt");
         if (energy <= 0 || old)
         {
-            Return(animal.Position, mass + energy + (IsPregnant(life) ? GestationMass : 0));
+            Return(animal.Position, mass + energy + (IsPregnant(life) ? GestationMass * Unit : 0));
             // The old grazing ledger still owns the undigested load.
             if (animal.Components.TryGetValue("grazing.animal", out var grazer))
             {
@@ -188,8 +218,8 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
             return;
         }
 
-        double targetMass = EvolutionData.Read(animal)?.TargetMass ?? AdultMass;
-        double growth = Math.Min(Math.Max(0, targetMass - mass), Math.Min(0.0015 * Dt, Math.Max(0, energy - 0.14)));
+        double targetMass = EvolutionData.Read(animal)?.TargetMass ?? AdultMass * Unit;
+        double growth = Math.Min(Math.Max(0, targetMass - mass), Math.Min(0.0015 * Unit * Dt, Math.Max(0, energy - 0.14 * Unit)));
         if (growth > 0)
         {
             life.Write("bodyMass", mass + growth);
@@ -205,7 +235,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
             Resize(animal, life);
         }
         life.Write("energy", energy);
-        if (!life.Read<bool>("mature") && Age(world, life) >= Maturity && mass + growth >= 0.65)
+        if (!life.Read<bool>("mature") && Age(world, life) >= Maturity && mass + growth >= 0.65 * Unit)
         {
             life.Write("mature", true);
             Count("reachedMaturity");
@@ -225,7 +255,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         var nearby = young.Where(e => e.Position.DistanceTo(mother.Position) <= ContactRadius).ToArray();
         if (nearby.Length == 0) return;
         double energy = life.Read<double>("energy");
-        double share = Math.Min(0.006 * Dt, Math.Max(0, energy - 0.20)) / nearby.Length;
+        double share = Math.Min(0.006 * Unit * Dt, Math.Max(0, energy - 0.20 * Unit)) / nearby.Length;
         foreach (var child in nearby)
         {
             var data = child.Require(Component);
@@ -243,7 +273,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
     {
         bool female = life.Read<bool>("female");
         return life.Read<bool>("mature") && !NeedsFirstMeal(life) && !IsPregnant(life) &&
-            world.Time >= life.Read<double>("mateAfter") && life.Read<double>("energy") >= (female ? 1.45 : 0.9);
+            world.Time >= life.Read<double>("mateAfter") && life.Read<double>("energy") >= (female ? 1.45 : 0.9) * Unit;
     }
 
     private static bool IsPregnant(ComponentData life) => life.Values.ContainsKey("dueAt");
@@ -264,7 +294,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         var mother = motherEntity.Require(Component);
         var father = mate.Require(Component);
         double[] maternal = mother.Read<double[]>("genes"), paternal = father.Read<double[]>("genes");
-        int size = 2 + (int)Math.Round(2 * (maternal[0] + maternal[1]), MidpointRounding.AwayFromZero);
+        int size = 2 + (int)Math.Round((diet.MaximumLitter - 2) * (maternal[0] + maternal[1]) / 2, MidpointRounding.AwayFromZero);
         var litter = new double[size * 5];
         var evolution = world.Service<IEvolution>();
         var inherited = new List<EvolutionOffspring>();
@@ -303,7 +333,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         mother.Write("dueAt", world.Time + Gestation);
         mother.Write("litterFather", mate.Id);
         mother.Write("litterGeneration", 1 + Math.Max(mother.Read<int>("generation"), father.Read<int>("generation")));
-        mother.Write("energy", mother.Read<double>("energy") - GestationMass);
+        mother.Write("energy", mother.Read<double>("energy") - GestationMass * Unit);
         father.Write("mateAfter", world.Time + 30);
         Count("conceptions");
     }
@@ -320,7 +350,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
     {
         var litter = life.Read<double[]>("litter");
         int generation = life.Read<int>("litterGeneration");
-        double massPerChild = GestationMass / (litter.Length / 5);
+        double massPerChild = GestationMass * Unit / (litter.Length / 5);
         var offspring = life.Values.TryGetValue("litterEvolution", out var pending) ?
             pending.Deserialize<EvolutionOffspring[]>() : null;
         var maternalGenome = GardenEvolution.Boar(world, mother);
@@ -343,7 +373,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         }
         if (generation > ledger.Read<int>("maxGeneration"))
             ledger.Write("maxGeneration", generation);
-        life.Write("mateAfter", world.Time + Weaning);
+        life.Write("mateAfter", world.Time + diet.Recovery);
         mother.Components.Remove(EvolutionData.PendingComponent);
         foreach (string field in new[] { "dueAt", "litter", "litterFather", "litterGeneration", "litterEvolution" })
             life.Values.Remove(field);
@@ -356,9 +386,9 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         movement.Values.Remove("steeringHeading");
         double age = Age(world, life);
         double pace = age < Weaning ? 0.85 : 1;
-        bool urgent = life.Read<double>("energy") < 0.70;
-        var food = CanGraze(world, life) && WantsFood(life)
-            ? RuntimeGrazing.FindFood(animal, plants) : null;
+        bool urgent = life.Read<double>("energy") < 0.70 * Unit;
+        var food = CanGraze(life) && WantsFood(life)
+            ? RuntimeGrazing.FindFood(animal, plants, diet.ForageThreshold(Hunger(life))) : null;
         var lagging = young.MaxBy(e => e.Position.DistanceTo(animal.Position));
         if (lagging is not null && lagging.Position.DistanceTo(animal.Position) > ContactRadius)
             pace = 0.35;
@@ -446,7 +476,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         var state = frame.ModuleState[Stream];
         var population = frame.Entities.Where(e => e.Components.ContainsKey(Component)).ToArray();
         var lives = population.Select(e => e.Components[Component]).ToArray();
-        foreach (string key in new[] { "founders", "founderArrivals", "conceptions", "births", "ageDeaths",
+        foreach (string key in new[] { "founders", "reintroductionMass", "founderArrivals", "conceptions", "births", "ageDeaths",
             "starvationDeaths", "juvenileDeaths", "lostPregnancies", "reachedMaturity", "maxGeneration",
             "founderMass", "assimilatedMass", "nursedMass", "lifecycleReturnedMass", "lifecycleExternalizedMass",
             "searchTravel", "searchCost" })
@@ -457,7 +487,7 @@ internal sealed class BoarLifecycle(RuntimeWorld world, ComponentData ledger, Ac
         yield return KeyValuePair.Create("juveniles", (double)lives.Count(life => !life.Read<bool>("mature")));
         yield return KeyValuePair.Create("pregnancies", (double)pregnancies);
         yield return KeyValuePair.Create("juvenileMaturationRate", matured + deadYoung > 0 ? matured / (matured + deadYoung) : 0);
-        yield return KeyValuePair.Create("liveBoarMass", pregnancies * GestationMass +
+        yield return KeyValuePair.Create("liveBoarMass", pregnancies * GestationMass * state.Read("massScale", 1.0) +
             lives.Sum(life => life.Read<double>("bodyMass") + life.Read<double>("energy")));
         foreach (var family in lives.Where(life => life.Read<bool>("mature") && life.Read<long>("mother") != 0)
             .GroupBy(life => (Mother: life.Read<long>("mother"), Father: life.Read<long>("father"))))

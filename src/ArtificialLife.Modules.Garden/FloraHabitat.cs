@@ -24,7 +24,8 @@ internal static class FloraHabitat
 
     internal static IEnumerable<KeyValuePair<string, double>> Measure(RuntimeFrame frame, double growth, double maintenance,
         double seedSpacing = Spacing, double crowdingRadius = CrowdingRadius,
-        bool heritable = false, int maximumPlants = int.MaxValue, double shadeStrength = 0, double canopyBlend = 0)
+        bool heritable = false, int maximumPlants = int.MaxValue, double shadeStrength = 0, double canopyBlend = 0,
+        double seedMaturityMass = MatureMass)
     {
         var plants = frame.Entities.Where(e => e.Components.ContainsKey(RuntimeFlora.Plant)).ToArray();
         var masses = plants.Select(e => e.Components[RuntimeFlora.Plant].Read<double>("biomass")).ToArray();
@@ -33,7 +34,7 @@ internal static class FloraHabitat
                 Radius: e.Components["temperature.emitter"].Read<double>("radius"))).ToArray();
         double maximumUptake = frame.ModuleState.TryGetValue(RuntimeSoil.Id, out var soil)
             ? soil.Read<double>("uptakePerSecond") : 0;
-        var recruitment = new FloraRecruitment(plants, heritable, maximumPlants);
+        var recruitment = new FloraRecruitment(plants, heritable, maximumPlants, seedMaturityMass);
         var neighborhood = new FloraNeighborhood(Math.Max(seedSpacing, crowdingRadius));
         foreach (var plant in plants.OrderBy(p => p.Id))
             neighborhood.Add(plant.Id, plant.Position, plant.Components[RuntimeFlora.Plant].Read<double>("biomass"));
