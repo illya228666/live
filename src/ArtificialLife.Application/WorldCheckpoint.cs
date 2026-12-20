@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using ArtificialLife.Core;
 
@@ -13,7 +14,7 @@ public sealed record EvolutionArchiveSegment(long First, int Count, string Sha25
 /// <summary>Complete physical state; controller optimizer/replay are deliberately not part of this format.</summary>
 public static class WorldCheckpoint
 {
-    public static string Save(string directory, RuntimeSession session)
+    public static string Save(string directory, RuntimeSession session, ArchiveCache? cache = null, Action? progress = null)
     {
         var world = session.CaptureWorld();
         Directory.CreateDirectory(directory);
@@ -25,14 +26,18 @@ public static class WorldCheckpoint
             new RuntimePackageImporter(Path.Combine(path, "packages")).Import([package.Directory]);
             var manifest = new PackageCatalog(Path.Combine(path, "packages")).Read(new(package.Manifest.Id, package.Manifest.Version));
             if (!RuntimeSession.SameLogic(package.Manifest, manifest with { Settings = package.Manifest.Settings })) throw new InvalidDataException("Package changed during checkpoint.");
+            progress?.Invoke();
         }
         var options = session.Options with { PackageRoot = "packages", Packages = session.Packages.Select(p => new PackageReference(p.Id, p.Version)).ToArray(), Settings = session.Packages.ToDictionary(p => p.Id, p => p.Settings.Clone()) };
-        var archive = WriteEvolutionArchive(path, world.EvolutionHistory);
+        var archive = WriteEvolutionArchive(path, world.EvolutionHistory, cache, progress);
         var save = new WorldSave(1, options, world, session.Revision, session.LastReward, session.ObservationKeys.ToArray(), session.ActionKeys.ToArray(), session.Packages.ToArray(), archive);
         string file = Path.Combine(path, "world.json");
         Atomic(file, save);
-        Atomic(Path.Combine(path, "checksum.json"), Hash(file));
-        Atomic(Path.Combine(directory, "current"), new Pointer(generation, Hash(file)));
+        progress?.Invoke();
+        string checksum = Hash(file);
+        Atomic(Path.Combine(path, "checksum.json"), checksum);
+        Atomic(Path.Combine(directory, "current"), new Pointer(generation, checksum));
+        cache?.Remember(path, world.EvolutionHistory, archive);
         return path;
     }
     public static string Resolve(string directory)
@@ -73,14 +78,21 @@ public static class WorldCheckpoint
         return save with { Options = options };
     }
 
-    private static EvolutionArchiveSegment[] WriteEvolutionArchive(string path, List<EvolutionEvent> history)
+    private const int ArchivePageSize = 4096;
+    private static EvolutionArchiveSegment[] WriteEvolutionArchive(string path, List<EvolutionEvent> history, ArchiveCache? cache, Action? progress)
     {
         var result = new List<EvolutionArchiveSegment>();
-        foreach (var events in history.Chunk(4096))
+        foreach (var events in history.Chunk(ArchivePageSize))
         {
             string file = Path.Combine(path, "evolution", events[0].Number + ".json");
-            Atomic(file, events);
-            result.Add(new(events[0].Number, events.Length, Hash(file)));
+            var reused = cache?.TryReuse(file, events);
+            if (reused is not null) result.Add(reused);
+            else
+            {
+                Atomic(file, events);
+                result.Add(new(events[0].Number, events.Length, Hash(file)));
+            }
+            progress?.Invoke();
         }
         return [.. result];
     }
@@ -92,12 +104,67 @@ public static class WorldCheckpoint
         try { runtime.RestoreState(save.World, save.Revision, save.ObservationKeys, save.ActionKeys, save.LastReward); return runtime; }
         catch { runtime.Dispose(); throw; }
     }
-    internal static string Hash(string file) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
-    public static void Atomic<T>(string path, T value)
+    // The owner retains this cache across saves of a continuous world. Complete pages
+    // are immutable; every checkpoint contains its own links or copies and hashes.
+    public sealed class ArchiveCache
+    {
+        private string? generation;
+        private IReadOnlyList<EvolutionEvent> prefix = [];
+        private Dictionary<long, EvolutionArchiveSegment> pages = new();
+
+        public ArchiveCache() { }
+        public ArchiveCache(string generation, WorldSave validated) =>
+            Remember(generation, validated.World.EvolutionHistory, validated.EvolutionArchive ?? []);
+
+        internal void Remember(string path, IReadOnlyList<EvolutionEvent> history, EvolutionArchiveSegment[] segments)
+        {
+            generation = path;
+            prefix = history;
+            pages = segments.Where(s => s.Count == ArchivePageSize).ToDictionary(s => s.First);
+        }
+
+        internal EvolutionArchiveSegment? TryReuse(string destination, EvolutionEvent[] events)
+        {
+            if (generation is null || events.Length != ArchivePageSize ||
+                !pages.TryGetValue(events[0].Number, out var segment)) return null;
+            int offset = checked((int)segment.First - 1);
+            if (offset + events.Length > prefix.Count) return null;
+            for (int i = 0; i < events.Length; i++)
+                if (!ReferenceEquals(events[i], prefix[offset + i])) return null;
+            string source = Path.Combine(generation, "evolution", segment.First + ".json");
+            if (!File.Exists(source)) return null;
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (!TryLink(source, destination))
+            {
+                File.Copy(source, destination);
+                using var stream = new FileStream(destination, FileMode.Open, FileAccess.Write);
+                stream.Flush(true);
+            }
+            return segment;
+        }
+
+        private static bool TryLink(string source, string destination) => OperatingSystem.IsWindows()
+            ? CreateHardLink(destination, source, IntPtr.Zero)
+            : OperatingSystem.IsLinux() && Link(source, destination) == 0;
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateHardLink(string destination, string source, IntPtr security);
+
+        [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+        private static extern int Link(string source, string destination);
+    }
+
+    internal static string Hash(string file)
+    {
+        using var stream = File.OpenRead(file);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+    public static void Atomic<T>(string path, T value, bool durable = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { JsonSerializer.Serialize(stream, value, PackageCatalog.Json); stream.Flush(true); }
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { JsonSerializer.Serialize(stream, value, PackageCatalog.Json); stream.Flush(durable); }
         try
         {
             for (int attempt = 0; ; attempt++)

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Reflection;
 using System.Text.Json;
 using ArtificialLife.Application;
 using ArtificialLife.Core;
@@ -9,6 +10,55 @@ namespace ArtificialLife.Tests;
 
 public sealed class EvolutionTests
 {
+    [Fact]
+    public void CompleteArchivePagesSurvivePruningAndAnAppendedTail()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        using var session = new RuntimeSession(packages.Options);
+        var world = (RuntimeWorld)typeof(RuntimeSession).GetField("world", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
+        for (int i = 1; i <= 4200; i++) world.EvolutionHistory.Add(new(i, 0, "population", "test", [1]));
+        string directory = Path.Combine(packages.Options.PackageRoot, "archive-reuse");
+        var cache = new WorldCheckpoint.ArchiveCache();
+        string first = WorldCheckpoint.Save(directory, session, cache);
+        for (int i = 4201; i <= 4400; i++) world.EvolutionHistory.Add(new(i, 0, "population", "test", [1]));
+        string second = WorldCheckpoint.Save(directory, session, cache);
+        Assert.Equal(WorldCheckpoint.Read(first).EvolutionArchive![0], WorldCheckpoint.Read(second).EvolutionArchive![0]);
+        Directory.Delete(first, recursive: true);
+        Assert.Equal(4400, WorldCheckpoint.Read(second).World.EvolutionHistory.Count);
+        Assert.Equal(4400, WorldCheckpoint.Read(directory).World.EvolutionHistory[^1].Number);
+    }
+
+    [Fact]
+    public void CensusFrontierMatchesFullScanAcrossExtinctionAndReappearance()
+    {
+        var world = new RuntimeWorld();
+        var module = new RuntimeEvolution();
+        var builder = new ModuleBuilder(new("evolution", "test", 1, "", ""), new TypeRegistry(8), new TypeRegistry(8));
+        module.Register(builder);
+        module.Migrate(world, null);
+        var first = world.CreateEntity(new(1, 1));
+        var genome = module.Founder(world, first, new("test", [new("length", 0, 1, .5, .5, .1)]));
+        var census = builder.Finalizers.Last();
+        census(world);
+        world.Entities.Remove(first);
+        census(world);
+        var copy = world.Copy();
+        for (int i = 0; i < 3; i++)
+        {
+            if (i == 1)
+            {
+                module.Founder(world, world.CreateEntity(new(3, 3)), genome);
+                module.Founder(copy, copy.CreateEntity(new(3, 3)), genome);
+            }
+            copy.State("evolution").Values.Remove("censusFrontier");
+            copy.State("evolution").Values.Remove("censusThrough");
+            census(world);
+            census(copy);
+            Assert.Equal(JsonSerializer.Serialize(copy.EvolutionHistory), JsonSerializer.Serialize(world.EvolutionHistory));
+            Assert.Equal(copy.State("evolution").Read<int>("count:1"), world.State("evolution").Read<int>("count:1"));
+        }
+    }
+
     private static RuntimeEvolution Setup(RuntimeWorld world, double probability = 0, double threshold = .1)
     {
         var module = new RuntimeEvolution();

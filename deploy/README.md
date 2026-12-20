@@ -1,6 +1,6 @@
 # MyPocketWorld operations
 
-The deployment uses Proxmox LXC 106 (Debian 12, 192.168.178.206) and the
+The deployment uses Proxmox LXC 106 (Debian 12, 192.168.178.73) and the
 Window-to-Europe Cloudflare Tunnel on CT 101. The public origin is TCP 8080.
 The server accepts origin traffic from the tunnel's LAN address and container
 loopback. The tunnel serves the live viewer at /, status JSON at /api/world
@@ -67,6 +67,16 @@ pipeline. An accepted command is provisional until probation has completed.
   current checkpoint, test it in an isolated copy under the candidate Host, then
   switch the pin and start the same world directory. Keep the previous Host for
   recovery.
+- The public evolution archive now stores immutable branch definition pages and
+  a separate census index. Install the matching `deploy/status_api.py` and restart
+  `live-status.service` before switching to a Host that publishes this format.
+  The status origin continues to serve the older array-format epochs. Routine
+  server observations include living branch genomes, while historical genomes
+  remain accessible through the archive API and complete checkpoints.
+- After probation, automatic recovery retries the current checkpoint and can
+  select an earlier checkpoint of the same revision and package set. A repeated
+  failure with no compatible checkpoint retains the current recovery pointer
+  for diagnosis. The explicit rollback command can still restore the prior deployment.
 - For the first scene v2 rollout, pause reconciliation until the new Host is
   running. The old Host can read the legacy manifest fields while checkpointing
   the newer package may lose the new browser fields. Re-enable the timer and

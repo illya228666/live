@@ -175,12 +175,19 @@ public static class WorldCommands
                         child.Kill(true); child.WaitForExit(); return 0;
                     }
                     double silence = File.Exists(heartbeat) ? (DateTime.UtcNow - File.GetLastWriteTimeUtc(heartbeat)).TotalSeconds : startup.Elapsed.TotalSeconds;
-                    if (silence > timeout) { child.Kill(true); child.WaitForExit(); Log(root, "watchdog", new { Silence = silence }); break; }
+                    if (silence > timeout)
+                    {
+                        child.Kill(true); child.WaitForExit();
+                        string? lastHeartbeat = File.Exists(heartbeat) ? File.ReadAllText(heartbeat) : null;
+                        Log(root, "watchdog", new { Silence = silence, LastHeartbeat = lastHeartbeat });
+                        break;
+                    }
                 }
                 if (child.ExitCode == 0) return 0;
-                if (WorldCheckpoint.Read(Read<WorldRecovery>(State(root)).Current).Options.Mode == RuntimeMode.Learning) { Log(root, "learning-state-lost", "Optimizer/replay cannot be restored; refusing automatic continuation."); return 1; }
-                if (child.ExitCode == 20) { failures = 0; continue; }
                 var state = Read<WorldRecovery>(State(root));
+                var failedSave = WorldCheckpoint.Read(state.Current);
+                if (failedSave.Options.Mode == RuntimeMode.Learning) { Log(root, "learning-state-lost", "Optimizer/replay cannot be restored; refusing automatic continuation."); return 1; }
+                if (child.ExitCode == 20) { failures = 0; continue; }
                 if (state.Pending is not null)
                 {
                     state = state with { Current = state.Pending, Pending = null, Rejected = (state.Rejected ?? []).Append(state.Candidate ?? "unknown").Distinct().ToArray(), Candidate = null };
@@ -192,8 +199,12 @@ public static class WorldCommands
                     failedGeneration = state.Current;
                     if (failures >= 2)
                     {
-                        if (state.Previous is null) { Log(root, "recovery-failed", state); return 1; }
-                        state = state with { Current = state.Previous, Previous = null };
+                        // Once a release has completed probation, a host failure must
+                        // not silently discard every generation since its activation.
+                        string? earlier = EarlierCompatibleCheckpoint(root, state.Current, failedSave);
+                        if (earlier is null) { Log(root, "recovery-failed", state); return 1; }
+                        state = state with { Current = earlier };
+                        failures = 0;
                     }
                 }
                 WorldCheckpoint.Atomic(State(root), state);
@@ -201,6 +212,27 @@ public static class WorldCommands
             }
         }
         finally { Console.CancelKeyPress -= cancel; }
+    }
+
+    private static string? EarlierCompatibleCheckpoint(string root, string current, WorldSave failed)
+    {
+        string? best = null;
+        long bestAge = -1;
+        foreach (string path in Directory.EnumerateDirectories(Path.Combine(root, "checkpoints"), "world-*"))
+        {
+            if (Path.GetFullPath(path) == Path.GetFullPath(current)) continue;
+            try
+            {
+                var save = WorldCheckpoint.Read(path);
+                if (save.Revision != failed.Revision || save.World.Age >= failed.World.Age || save.World.Age <= bestAge ||
+                    !save.Modules.Select(m => (m.Id, m.Version, m.LogicHash)).SequenceEqual(failed.Modules.Select(m => (m.Id, m.Version, m.LogicHash)))) continue;
+                best = path;
+                bestAge = save.World.Age;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            { /* An incomplete or damaged checkpoint is not a recovery candidate. */ }
+        }
+        return best;
     }
     private sealed record Validation(string Catalog, PackageReference[] Packages, string Fingerprint, string Observation, string BaselineFingerprint, long BaselineRevision, string Checkpoint);
     private static Validation Validate(string root, string checkpoint, string[] sources, double timeout, CancellationToken cancellation)
@@ -262,13 +294,26 @@ public static class WorldCommands
         }
         catch (Exception ex) { File.WriteAllText(Path.Combine(output, "error.txt"), ex.ToString()); return 1; }
     }
-    private static WorldObservation WriteObservation(string path, RuntimeSession runtime, string? operation, string[] checkpoints, double rate, double step)
+    private static WorldObservation WriteObservation(string path, RuntimeSession runtime, string? operation, string[] checkpoints, double rate, double step, bool publicArchive = false)
     {
         var frame = runtime.Snapshot();
         var observation = new WorldObservation(frame, runtime.Options.Mode, runtime.Packages.ToArray(), runtime.Options.PackageRoot,
             operation, runtime.Fault, checkpoints, rate, step, runtime.SystemMilliseconds, runtime.CaptureMetrics(message => Log(Path.GetDirectoryName(path)!, "metric-error", message), frame),
             Environment.GetEnvironmentVariable("LIVE_WORLD_SESSION"));
-        WorldCheckpoint.Atomic(path, observation);
+        // A server has a separately published historical archive. Its frequent
+        // observation file only needs the reference genomes of living branches.
+        var stored = observation;
+        if (publicArchive && frame.ModuleState.TryGetValue("evolution", out var evolution))
+        {
+            var living = frame.Entities.Where(e => e.Components.ContainsKey(EvolutionData.Component))
+                .Select(e => "branch:" + e.Components[EvolutionData.Component].Read<long>("branch")).ToHashSet(StringComparer.Ordinal);
+            var state = frame.ModuleState.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            state["evolution"] = evolution with { Values = evolution.Values.Where(p => !p.Key.StartsWith("branch:", StringComparison.Ordinal) || living.Contains(p.Key))
+                .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal) };
+            stored = observation with { Frame = frame with { ModuleState = state } };
+        }
+        // Observations are replaceable projections, not recovery checkpoints.
+        WorldCheckpoint.Atomic(path, stored, durable: false);
         return observation;
     }
     private static int Worker(string root, Dictionary<string, string> a)
@@ -309,6 +354,14 @@ public static class WorldCommands
             ? new PublicScenePublisher(Path.GetFullPath(sceneDirectory), observationCopy is null ? null :
                 Path.Combine(Path.GetDirectoryName(Path.GetFullPath(observationCopy))!, "evolution")) : null;
         double nextScene = 0;
+        var archiveCache = new WorldCheckpoint.ArchiveCache(recovery.Current, saved);
+        double nextProgressHeartbeat = 0;
+        void Heartbeat(string phase, bool force = false)
+        {
+            if (!force && timer.Elapsed.TotalSeconds < nextProgressHeartbeat) return;
+            nextProgressHeartbeat = timer.Elapsed.TotalSeconds + .5;
+            WorldCheckpoint.Atomic(Path.Combine(root, "heartbeat.json"), new { At = DateTimeOffset.UtcNow, live.Age, ProcessId = Environment.ProcessId, Phase = phase }, durable: false);
+        }
         var captures = new Dictionary<string, Task>();
         void Complete(string file, WorldCommand command, bool accepted, string message, string? artifact = null)
         {
@@ -318,10 +371,15 @@ public static class WorldCommands
         }
         string Save()
         {
+            var elapsed = Stopwatch.StartNew();
+            Heartbeat("checkpoint", force: true);
             if (!live.WorldOnly) { RuntimeCheckpoint.Save(Path.Combine(root, "policy"), live); if (a.TryGetValue("--checkpoint", out var export)) RuntimeCheckpoint.Save(export, live); }
-            string generation = WorldCheckpoint.Save(Path.Combine(root, "checkpoints"), live);
+            string generation = WorldCheckpoint.Save(Path.Combine(root, "checkpoints"), live, archiveCache, () => Heartbeat("checkpoint"));
             recovery = recovery with { Current = generation }; WorldCheckpoint.Atomic(State(root), recovery);
-            Log(root, "checkpoint", generation); return generation;
+            Log(root, "checkpoint", generation);
+            Log(root, "checkpoint-duration", new { live.Age, Seconds = elapsed.Elapsed.TotalSeconds });
+            Heartbeat("checkpoint-complete", force: true);
+            return generation;
         }
         string Fingerprint() => string.Join(";", live.Packages.Select(p => p.Id + "@" + p.Version + ":" + p.LogicHash));
         live.ExternalCommand = command =>
@@ -336,7 +394,7 @@ public static class WorldCommands
         {
             if (timer.Elapsed.TotalSeconds < nextIdleHeartbeat) return;
             nextIdleHeartbeat = timer.Elapsed.TotalSeconds + .5;
-            WorldCheckpoint.Atomic(Path.Combine(root, "heartbeat.json"), new { At = DateTimeOffset.UtcNow, live.Age, ProcessId = Environment.ProcessId });
+            Heartbeat("idle", force: true);
             foreach (string file in Directory.EnumerateFiles(commands, "*.ready.json"))
             {
                 var command = Read<WorldCommand>(file);
@@ -399,7 +457,7 @@ public static class WorldCommands
                             switch (command.Operation)
                             {
                                 case "checkpoint": Complete(file, command, true, "Saved.", Save()); break;
-                                case "stop": validationCancellation.Cancel(); if (validation is not null) { try { validation.GetAwaiter().GetResult(); } catch { /* The ready request is retained for resumption. */ } } Task.WaitAll(captures.Values.ToArray()); Complete(file, command, true, "Stopped.", Save()); WriteObservation(observation, live, null, [recovery.Current], 0, stepMs); return 0;
+                                case "stop": validationCancellation.Cancel(); if (validation is not null) { try { validation.GetAwaiter().GetResult(); } catch { /* The ready request is retained for resumption. */ } } Task.WaitAll(captures.Values.ToArray()); Complete(file, command, true, "Stopped.", Save()); WriteObservation(observation, live, null, [recovery.Current], 0, stepMs, publicScene is not null); return 0;
                                 case "rollback":
                                     if (!live.WorldOnly) throw new InvalidOperationException("Exact controller state rollback is unavailable.");
                                     if (validation is not null) throw new InvalidOperationException("Wait for validation before rollback.");
@@ -444,7 +502,8 @@ public static class WorldCommands
                 if (timer.Elapsed.TotalSeconds >= nextObservation)
                 {
                     nextObservation = timer.Elapsed.TotalSeconds + 1;
-                    var snapshot = WriteObservation(observation, live, updating?.Id, new[] { recovery.Current, recovery.Previous, recovery.Pending }.OfType<string>().Distinct().ToArray(), (live.Age - initialAge) / Math.Max(0.001, timer.Elapsed.TotalSeconds), stepMs);
+                    Heartbeat("observation", force: true);
+                    var snapshot = WriteObservation(observation, live, updating?.Id, new[] { recovery.Current, recovery.Previous, recovery.Pending }.OfType<string>().Distinct().ToArray(), (live.Age - initialAge) / Math.Max(0.001, timer.Elapsed.TotalSeconds), stepMs, publicScene is not null);
                     frame = snapshot.Frame;
                     if (observationCopy is not null)
                     {
@@ -458,7 +517,7 @@ public static class WorldCommands
                                 entityCount = snapshot.Frame.Entities.Count + (snapshot.Frame.HasAgent ? 1 : 0),
                                 modules = snapshot.Packages.Select(p => new { id = p.Id, version = p.Version }),
                                 metrics = snapshot.Metrics
-                            });
+                            }, durable: false);
                             observationCopyFailed = false;
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -467,12 +526,12 @@ public static class WorldCommands
                             observationCopyFailed = true;
                         }
                     }
-                    WorldCheckpoint.Atomic(Path.Combine(root, "heartbeat.json"), new { At = DateTimeOffset.UtcNow, live.Age, ProcessId = Environment.ProcessId });
+                    Heartbeat("observation-complete", force: true);
                 }
                 if (publicScene is not null && timer.Elapsed.TotalSeconds >= nextScene)
                 {
                     nextScene = timer.Elapsed.TotalSeconds + 0.25;
-                    publicScene.Publish(live, frame ?? live.Snapshot());
+                    publicScene.Publish(live, frame ?? live.Snapshot(), () => Heartbeat("public-archive"));
                 }
                 if (timer.Elapsed.TotalSeconds >= nextSave) { Save(); Prune(root, recovery); nextSave = timer.Elapsed.TotalSeconds + Positive(a, "--checkpoint-seconds", 30); }
                 long started = Stopwatch.GetTimestamp(); live.Step(live.Options.Mode == RuntimeMode.Learning); stepMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -480,7 +539,7 @@ public static class WorldCommands
             if (validation is not null) throw new InvalidOperationException("Step limit reached during validation; update remains pending for retry.");
             Task.WaitAll(captures.Values.ToArray());
             WorldCheckpoint.Atomic(Path.Combine(root, "performance.json"), new { Steps = live.Age - initialAge, Seconds = timer.Elapsed.TotalSeconds, StepsPerSecond = (live.Age - initialAge) / Math.Max(.001, timer.Elapsed.TotalSeconds), ObservationFrames = live.ObservationFramesCaptured, ManagedBytes = GC.GetTotalMemory(false), PeakWorkingSetBytes = Process.GetCurrentProcess().PeakWorkingSet64 });
-            Save(); WriteObservation(observation, live, null, [recovery.Current], 0, stepMs); return 0;
+            Save(); WriteObservation(observation, live, null, [recovery.Current], 0, stepMs, publicScene is not null); return 0;
         }
         catch (OperationCanceledException) { return 0; }
         catch (Exception ex) { Log(root, "fault", ex.ToString()); try { WriteObservation(observation, live, updating?.Id, [recovery.Current], 0, stepMs); } catch { /* Keep the original fault if diagnostics also fail. */ } return 1; }

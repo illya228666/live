@@ -372,6 +372,7 @@ async function updateEvolution(next) {
   evolutionVersion = next.version;
   evolutionCount = next.events;
   if (changed) {
+    branchRecords = [];
     selectedBranch = null;
     historyPrevious = [];
     historyCursor = 0;
@@ -382,11 +383,19 @@ async function updateEvolution(next) {
     next.columns + " × " + next.rows + " областей";
   const request = ++branchRequest;
   try {
-    const response = await fetch("/api/evolution/" + next.version + "/branches", { cache: "no-store" });
+    const after = branchRecords.length;
+    const response = await fetch("/api/evolution/" + next.version + "/branches?after=" + after, { cache: "no-store" });
     if (!response.ok) return;
     const branches = await response.json();
     if (request !== branchRequest) return;
-    branchRecords = branches;
+    if (Array.isArray(branches)) branchRecords = branches;
+    else {
+      branchRecords = branchRecords.slice(0, after).concat(branches.branches);
+      for (let i = 0; i < branchRecords.length; i++) {
+        branchRecords[i].living = branches.living[i];
+        branchRecords[i].extinctAt = branches.extinctAt[i];
+      }
+    }
     renderBranches();
     renderPopulations();
     if (changed) readHistory();

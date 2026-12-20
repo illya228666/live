@@ -1,11 +1,38 @@
 using ArtificialLife.Application;
 using ArtificialLife.Core;
+using ArtificialLife.Hosting;
+using System.Reflection;
 using Xunit;
 
 namespace ArtificialLife.Tests;
 
 public sealed class WorldOnlyTests
 {
+    [Fact]
+    public void ConfirmedRecoveryChoosesAnEarlierCheckpointOfTheSameRevision()
+    {
+        using var packages = new GardenTests.GardenPackages();
+        using var session = new RuntimeSession(packages.Options);
+        string root = Root();
+        string checkpoints = Path.Combine(root, "checkpoints");
+        try
+        {
+            string prior = WorldCheckpoint.Save(checkpoints, session);
+            Assert.True(session.Activate(new("garden", [new("flora", GardenTests.FloraVersion)])).Accepted);
+            session.AdvanceWorld();
+            string earlier = WorldCheckpoint.Save(checkpoints, session);
+            session.AdvanceWorld();
+            string current = WorldCheckpoint.Save(checkpoints, session);
+            var choose = typeof(WorldCommands).GetMethod("EarlierCompatibleCheckpoint", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var save = WorldCheckpoint.Read(current);
+            Assert.Equal(earlier, choose.Invoke(null, [root, current, save]));
+            Directory.Delete(earlier, recursive: true);
+            Assert.Null(choose.Invoke(null, [root, current, save]));
+            Assert.True(Directory.Exists(prior));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task AtomicPublicationSurvivesAConcurrentWindowsReader()
     {

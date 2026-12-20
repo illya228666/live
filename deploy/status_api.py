@@ -65,6 +65,29 @@ def evolution_events(directory, params):
     return {"events": events, "next": None, "through": through}
 
 
+def evolution_branches(directory, after=None):
+    index = json.loads((directory / "branches.json").read_text(encoding="utf-8"))
+    if isinstance(index, list):  # Historical epochs remain readable.
+        if after is None:
+            return index
+        return {"branchCount": len(index), "branches": index[after:],
+                "living": [b.get("living", 0) for b in index],
+                "extinctAt": [b.get("extinctAt") for b in index]}
+    count, size = index["branchCount"], index["pageSize"]
+    start = min(count, max(0, after or 0))
+    branches = []
+    for offset in range(start // size * size, count, size):
+        if start == count:
+            break
+        page = json.loads((directory / f"branches-{offset}.json").read_text(encoding="utf-8"))
+        for branch in page[max(0, start - offset):count - offset]:
+            i = branch["id"] - 1
+            branches.append({**branch, "living": index["living"][i], "extinctAt": index["extinctAt"][i]})
+    if after is None:
+        return branches
+    return {"branchCount": count, "branches": branches, "living": index["living"], "extinctAt": index["extinctAt"]}
+
+
 def world_status(path):
     try:
         snapshot = json.loads(path.read_text(encoding="utf-8"))
@@ -167,7 +190,15 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.file_response(SCENE / "sprites" / sprite[1], "image/" + sprite[2],
                                "public, max-age=31536000, immutable")
         elif (history := EVOLUTION_ROUTE.fullmatch(self.path)):
-            self.file_response(EVOLUTION / history[1] / (history[2] + ".json"), "application/json")
+            directory = EVOLUTION / history[1]
+            if history[2] == "branches":
+                try:
+                    after = parse_qs(parsed.query).get("after", [None])[0]
+                    self.reply(200, evolution_branches(directory, None if after is None else max(0, int(after))))
+                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                    self.reply(404)
+            else:
+                self.file_response(directory / (history[2] + ".json"), "application/json")
         else:
             self.reply(404)
 

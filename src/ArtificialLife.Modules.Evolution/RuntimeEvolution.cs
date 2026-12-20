@@ -399,7 +399,16 @@ public sealed class RuntimeEvolution : IRuntimeModule, IEvolution
         var totals = counts.GroupBy(c => c.Branch).ToDictionary(g => g.Key, g => g.Sum(c => c.Count));
         var pending = world.AllEntities.Where(e => e.Components.ContainsKey(EvolutionData.PendingComponent))
             .SelectMany(e => e.Require(EvolutionData.PendingComponent).Read<long[]>("branches", [])).ToHashSet();
-        for (long id = 1; id <= state.Read<long>("nextBranch"); id++)
+        // Extinct branches are immutable history until a living or pending organism
+        // refers to them again. Process the previous frontier and newly created IDs.
+        // Old checkpoints have no frontier and perform a full census once.
+        long through = state.Read<long>("censusThrough");
+        long nextBranch = state.Read<long>("nextBranch");
+        var candidates = state.Read<long[]>("censusFrontier", []).ToHashSet();
+        candidates.UnionWith(totals.Keys);
+        candidates.UnionWith(pending);
+        for (long id = through + 1; id <= nextBranch; id++) candidates.Add(id);
+        foreach (long id in candidates.Order())
         {
             int current = totals.GetValueOrDefault(id);
             int previous = state.Read<int>("count:" + id, -1);
@@ -417,6 +426,10 @@ public sealed class RuntimeEvolution : IRuntimeModule, IEvolution
             Record(world, "population", branch.Species, [id], "living", Math.Max(0, previous), current);
             state.Write("count:" + id, current);
         }
+        var frontier = candidates.Where(id => totals.ContainsKey(id) || pending.Contains(id) ||
+            !state.Values.ContainsKey("extinct:" + id)).Order().ToArray();
+        state.Write("censusFrontier", frontier);
+        state.Write("censusThrough", nextBranch);
     }
 
     private sealed class FixedRegions(int columns, int rows) : IPopulationResolver

@@ -5,10 +5,28 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from status_api import evolution_events
+from status_api import evolution_branches, evolution_events
 
 
 class EvolutionHistoryTests(unittest.TestCase):
+    def test_paged_branch_definitions_keep_legacy_response_and_support_incremental_reads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            (path / "branches-0.json").write_text(json.dumps([{"id": 1}, {"id": 2}]))
+            (path / "branches-2.json").write_text(json.dumps([{"id": 3}, {"id": 4}]))
+            index = {"branchCount": 3, "pageSize": 2, "living": [0, 7, 1], "extinctAt": [8, None, None]}
+            (path / "branches.json").write_text(json.dumps(index))
+            expected = [{"id": 1, "living": 0, "extinctAt": 8},
+                        {"id": 2, "living": 7, "extinctAt": None},
+                        {"id": 3, "living": 1, "extinctAt": None}]
+            self.assertEqual(expected, evolution_branches(path))
+            self.assertEqual(expected[2:], evolution_branches(path, 2)["branches"])
+            self.assertEqual([], evolution_branches(path, 3)["branches"])
+            self.assertEqual(index["living"], evolution_branches(path, 3)["living"])
+            (path / "branches.json").write_text(json.dumps(expected))
+            self.assertEqual(expected, evolution_branches(path))
+            self.assertEqual(expected[1:], evolution_branches(path, 1)["branches"])
+
     def test_filters_across_chunks_with_stable_upper_bound(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)

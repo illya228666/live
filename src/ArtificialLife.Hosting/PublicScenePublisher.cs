@@ -17,10 +17,10 @@ internal sealed class PublicScenePublisher(string directory, string? historyDire
     private List<(string Key, VisualDefinition Visual, string? Sprite)> visuals = [];
     private HashSet<string> referenced = [], previous = [];
     private bool failed;
-    private int historyPublished;
+    private int historyPublished, branchesPublished;
     private const int HistoryPageSize = 256;
 
-    public void Publish(RuntimeSession live, RuntimeFrame frame)
+    public void Publish(RuntimeSession live, RuntimeFrame frame, Action? progress = null)
     {
         try
         {
@@ -32,6 +32,7 @@ internal sealed class PublicScenePublisher(string directory, string? historyDire
                 epoch = Guid.NewGuid().ToString("N");
                 sequence = 0;
                 historyPublished = 0;
+                branchesPublished = 0;
             }
             lastAge = frame.Age;
             var entities = frame.Entities.Select(Project).ToList();
@@ -39,7 +40,7 @@ internal sealed class PublicScenePublisher(string directory, string? historyDire
             PublicEvolution? evolution = null;
             if (frame.ModuleState.TryGetValue("evolution", out var state))
             {
-                PublishEvolution(live, state);
+                PublishEvolution(live, state, progress);
                 evolution = new(epoch, historyPublished, state.Read<int>("columns", 4), state.Read<int>("rows", 4),
                     state.Read("populations", JsonSerializer.SerializeToElement(Array.Empty<EvolutionPopulation>())));
             }
@@ -66,7 +67,7 @@ internal sealed class PublicScenePublisher(string directory, string? historyDire
         }
     }
 
-    private void PublishEvolution(RuntimeSession live, ComponentSnapshot state)
+    private void PublishEvolution(RuntimeSession live, ComponentSnapshot state, Action? progress)
     {
         int total = live.EvolutionEventCount;
         if (total == historyPublished && File.Exists(Path.Combine(historyRoot, epoch, "branches.json"))) return;
@@ -76,17 +77,37 @@ internal sealed class PublicScenePublisher(string directory, string? historyDire
         {
             var events = live.ReadEvolutionEvents(offset, HistoryPageSize);
             PublishFile(Path.Combine(target, $"{offset}.json"), JsonSerializer.SerializeToUtf8Bytes(events, ObservationProtocol.Json));
+            progress?.Invoke();
         }
-        var branches = state.Values.Where(p => p.Key.StartsWith("branch:", StringComparison.Ordinal))
-            .Select(p => p.Value.Deserialize<EvolutionBranch>()!).OrderBy(b => b.Id).Select(b => new
+        int branchCount = checked((int)state.Read<long>("nextBranch"));
+        // Branch definitions never change. Only the unfinished page needs rewriting
+        // when a new one is founded. Publish the compact changing census separately.
+        if (branchCount > branchesPublished)
+            for (int offset = branchesPublished / HistoryPageSize * HistoryPageSize; offset < branchCount; offset += HistoryPageSize)
             {
-                b.Id, b.Name, b.Species, b.Age, b.Parents,
-                Reference = b.Reference.Genes.Select(g => new { g.Key, g.First, g.Second, g.Expressed }),
-                Parts = b.Reference.Parts,
-                ExtinctAt = state.Values.ContainsKey("extinct:" + b.Id) ? state.Read<long>("extinct:" + b.Id) : (long?)null,
-                Living = state.Read<int>("count:" + b.Id)
-            }).ToArray();
-        PublishFile(Path.Combine(target, "branches.json"), JsonSerializer.SerializeToUtf8Bytes(branches, ObservationProtocol.Json));
+                var branches = Enumerable.Range(offset + 1, Math.Min(HistoryPageSize, branchCount - offset))
+                    .Select(id => state.Read<JsonElement>("branch:" + id).Deserialize<EvolutionBranch>()!).Select(b => new
+                    {
+                        b.Id, b.Name, b.Species, b.Age, b.Parents,
+                        Reference = b.Reference.Genes.Select(g => new { g.Key, g.First, g.Second, g.Expressed }),
+                        Parts = b.Reference.Parts
+                    }).ToArray();
+                PublishFile(Path.Combine(target, $"branches-{offset}.json"), JsonSerializer.SerializeToUtf8Bytes(branches, ObservationProtocol.Json));
+                progress?.Invoke();
+            }
+        var living = new int[branchCount];
+        var extinctAt = new long?[branchCount];
+        for (int offset = 0; offset < branchCount; offset++)
+        {
+            int id = offset + 1;
+            living[offset] = state.Read<int>("count:" + id);
+            if (state.Values.ContainsKey("extinct:" + id)) extinctAt[offset] = state.Read<long>("extinct:" + id);
+        }
+        PublishFile(Path.Combine(target, "branches.json"), JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            pageSize = HistoryPageSize, branchCount, living, extinctAt
+        }, ObservationProtocol.Json));
+        branchesPublished = branchCount;
         historyPublished = total;
     }
 
