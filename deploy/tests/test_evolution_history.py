@@ -1,14 +1,34 @@
 import json
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
+from urllib.request import urlopen
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import status_api
 from status_api import evolution_branches, evolution_events
 
 
 class EvolutionHistoryTests(unittest.TestCase):
+    def test_branch_query_routes_with_a_cursor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            epoch = "a" * 32
+            (path / epoch).mkdir()
+            (path / epoch / "branches.json").write_text(json.dumps([{"id": 1}, {"id": 2}]))
+            with patch.object(status_api, "EVOLUTION", path), status_api.Origin(("127.0.0.1", 0), status_api.RequestHandler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with urlopen(f"http://127.0.0.1:{server.server_port}/api/evolution/{epoch}/branches?after=1", timeout=3) as response:
+                        self.assertEqual([{"id": 2}], json.load(response)["branches"])
+                finally:
+                    server.shutdown()
+                    thread.join()
+
     def test_paged_branch_definitions_keep_legacy_response_and_support_incremental_reads(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)

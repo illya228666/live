@@ -189,7 +189,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         elif (sprite := SPRITE_ROUTE.fullmatch(self.path)):
             self.file_response(SCENE / "sprites" / sprite[1], "image/" + sprite[2],
                                "public, max-age=31536000, immutable")
-        elif (history := EVOLUTION_ROUTE.fullmatch(self.path)):
+        elif (history := EVOLUTION_ROUTE.fullmatch(parsed.path)):
             directory = EVOLUTION / history[1]
             if history[2] == "branches":
                 try:
